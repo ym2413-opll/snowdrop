@@ -2,10 +2,12 @@
     var currentVideoId = null;
     var pendingVideoId = null;
     var player = null;
+    var playerReady = false;
     var apiRequested = false;
     var apiReady = false;
     var userMuted = false;
     var hasUserInteracted = false;
+    var audibleStarted = false;
     var lastState = 'idle';
 
     function loadYouTubeApi() {
@@ -33,17 +35,34 @@
             target.setVolume(45);
             if (userMuted) {
                 target.mute();
+                audibleStarted = false;
                 lastState = 'muted';
             } else if (hasUserInteracted) {
                 target.unMute();
                 target.playVideo();
+                audibleStarted = true;
                 lastState = 'playing';
             } else {
                 target.mute();
                 target.playVideo();
+                audibleStarted = false;
                 lastState = 'ready';
             }
         } catch (e) {}
+    }
+
+    function switchVideo(target, videoId) {
+        if (!target || !videoId) return;
+        currentVideoId = videoId;
+        try {
+            target.loadVideoById({
+                videoId: videoId,
+                startSeconds: 0
+            });
+            applyPlaybackState(target);
+        } catch (e) {
+            lastState = 'error';
+        }
     }
 
     function ensurePlayer() {
@@ -53,6 +72,7 @@
 
         if (!player) {
             currentVideoId = targetId;
+            playerReady = false;
             player = new window.YT.Player('bgm-player', {
                 height: '1',
                 width: '1',
@@ -69,7 +89,12 @@
                 },
                 events: {
                     onReady: function (ev) {
-                        applyPlaybackState(ev.target);
+                        playerReady = true;
+                        if (pendingVideoId && pendingVideoId !== currentVideoId) {
+                            switchVideo(ev.target, pendingVideoId);
+                        } else {
+                            applyPlaybackState(ev.target);
+                        }
                     },
                     onStateChange: function (ev) {
                         // YT.PlayerState.ENDED === 0
@@ -78,7 +103,7 @@
                                 ev.target.playVideo();
                             } catch (e) {}
                         } else if (ev.data === 1) {
-                            lastState = userMuted ? 'muted' : 'playing';
+                            lastState = userMuted ? 'muted' : (audibleStarted ? 'playing' : 'ready');
                         }
                     },
                     onError: function () {
@@ -86,30 +111,25 @@
                     }
                 }
             });
-        } else if (currentVideoId !== targetId) {
-            currentVideoId = targetId;
-            try {
-                player.loadPlaylist({
-                    playlist: [targetId],
-                    index: 0,
-                    startSeconds: 0
-                });
-                player.setLoop(true);
-                applyPlaybackState(player);
-            } catch (e) {
-                lastState = 'error';
-            }
+        } else if (playerReady && currentVideoId !== targetId) {
+            switchVideo(player, targetId);
         }
     }
 
     function onInteraction() {
         hasUserInteracted = true;
-        if (player && typeof player.playVideo === 'function' && lastState !== 'playing' && !userMuted) {
+        if (!playerReady || !player || userMuted) return;
+        var stillMuted = false;
+        try {
+            stillMuted = typeof player.isMuted === 'function' ? !!player.isMuted() : false;
+        } catch (e) {}
+        if (!audibleStarted || stillMuted) {
             applyPlaybackState(player);
         }
     }
 
     window.addEventListener('pointerdown', onInteraction, { passive: true });
+    window.addEventListener('click', onInteraction, { passive: true });
     window.addEventListener('keydown', onInteraction, { passive: true });
 
     window.__snowdropBgm = {
@@ -122,20 +142,8 @@
         toggleMute: function () {
             hasUserInteracted = true;
             userMuted = !userMuted;
-            if (player && typeof player.mute === 'function') {
-                try {
-                    if (userMuted) {
-                        player.mute();
-                        lastState = 'muted';
-                    } else {
-                        player.unMute();
-                        player.setVolume(45);
-                        player.playVideo();
-                        lastState = 'playing';
-                    }
-                } catch (e) {
-                    lastState = 'error';
-                }
+            if (playerReady && player) {
+                applyPlaybackState(player);
             }
             return userMuted;
         },

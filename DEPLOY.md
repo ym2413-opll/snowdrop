@@ -180,8 +180,39 @@ sudo journalctl -u snowdrop -n 50 --no-pager
 
 ## 6. SSH 창에서 업데이트하는 방법
 
-### ① 코드/화면 업데이트 (기존 DB 유지)
-SSH 창에서 아래 순서대로 실행하면 기존 계정·세션·롤링 페이퍼를 유지한 채 안전하게 새 버전으로 교체됩니다.
+### ① 빠른 업데이트: 로컬 PC에서 빌드 후 JAR만 VM에 전송 (권장)
+VM(2코어)에서 매번 `wasmJs`와 서버를 다시 빌드하면 시간이 오래 걸리고 `git pull` 시 정적 파일 충돌이 날 수 있습니다. 로컬 PC에서 `server-all.jar`만 빌드해 올리면 VM 빌드 없이 **수 초 만에** 반영됩니다.
+
+1. **로컬 PC (Windows PowerShell)에서 단일 실행 JAR 빌드**
+   (`--no-daemon`을 빼면 Gradle 데몬이 유지되어 반복 빌드가 훨씬 빠릅니다.)
+   ```powershell
+   # 기본 java가 JDK 21이 아닌 경우에만 설정
+   $env:JAVA_HOME = "C:\Users\AlphaGot\.jdks\temurin-21.0.9"
+   $env:PATH = "$env:JAVA_HOME\bin;$env:PATH"
+
+   .\gradlew.bat :server:shadowJar
+   ```
+   생성 파일: `server\build\libs\server-all.jar`
+
+2. **생성된 `server-all.jar`를 VM에 업로드**
+   - **방법 A (브라우저 SSH 창 — CLI 불필요)**: 브라우저 SSH 창 우측 상단의 **⚙ 설정 → 파일 업로드**로 `server\build\libs\server-all.jar`를 올립니다. (자동으로 `~/server-all.jar`에 저장됩니다.)
+   - **방법 B (`gcloud compute scp` 사용 시)**:
+     ```powershell
+     gcloud compute scp server\build\libs\server-all.jar snowdrop:~/server-all.jar --zone=asia-northeast3-c
+     ```
+     *(VM 이름·존이 다르면 `<VM_이름>`, `--zone=<존>`에 맞게 바꾸세요.)*
+
+3. **VM SSH 창에서 DB 백업 후 교체·재시작**
+   ```bash
+   sudo sqlite3 /opt/snowdrop/data/snowdrop.db ".backup '/opt/snowdrop/data/backup-$(date +%Y%m%d-%H%M%S).db'"
+   sudo mv ~/server-all.jar /opt/snowdrop/server-all.jar
+   sudo chown snowdrop:snowdrop /opt/snowdrop/server-all.jar
+   sudo systemctl restart snowdrop
+   sudo systemctl status snowdrop --no-pager
+   ```
+
+### ② VM 내부에서 Git pull 후 직접 재빌드할 때 (기존 DB 유지)
+SSH 창에서 아래 순서대로 실행하면 기존 계정·세션·롤링 페이퍼를 유지한 채 안전하게 새 버전으로 교체됩니다. (`:server:build` 대신 `:server:shadowJar`만 실행하면 불필요한 `tar`/`zip` 패키징을 건너뛰어 더 빠릅니다.)
 
 ```bash
 # 1) 업데이트 전 SQLite DB 백업
@@ -190,7 +221,7 @@ sudo sqlite3 /opt/snowdrop/data/snowdrop.db ".backup '/opt/snowdrop/data/backup-
 # 2) 최신 코드 받기 및 재빌드
 cd /opt/snowdrop-src
 git pull
-./gradlew :server:build --no-daemon -Dorg.gradle.jvmargs="-Xmx1536m"
+./gradlew :server:shadowJar --no-daemon -Dorg.gradle.jvmargs="-Xmx1536m"
 
 # 3) 새 JAR 안전 교체(임시 경로 경유) 및 서버 재시작
 cp /opt/snowdrop-src/server/build/libs/server-all.jar /tmp/server-all.jar
@@ -200,7 +231,7 @@ sudo systemctl restart snowdrop
 sudo systemctl status snowdrop --no-pager
 ```
 
-### ② `.people/ba.txt` (BGM 명단)만 바꿀 때
+### ③ `.people/ba.txt` (BGM 명단)만 바꿀 때
 재빌드 없이 파일만 바꾸고 서비스를 재시작하면 됩니다.
 
 ```bash
@@ -209,7 +240,7 @@ sudo chown snowdrop:snowdrop /opt/snowdrop/.people/ba.txt
 sudo systemctl restart snowdrop
 ```
 
-### ③ 업데이트 중 문제 발생 시 이전 버전으로 되돌리기
+### ④ 업데이트 중 문제 발생 시 이전 버전으로 되돌리기
 백업해 둔 DB를 복원하거나 이전 커밋으로 `git checkout` 후 다시 빌드하면 됩니다:
 ```bash
 sudo systemctl stop snowdrop

@@ -20,10 +20,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import snowdrop.shared.model.RecipientDto
@@ -66,27 +65,26 @@ private data class OrnamentAnchor(
 )
 
 private val ornamentAnchors = listOf(
-    OrnamentAnchor(0.00f, 0.24f),
-    OrnamentAnchor(-0.18f, 0.36f),
-    OrnamentAnchor(0.19f, 0.38f),
-    OrnamentAnchor(-0.30f, 0.52f),
-    OrnamentAnchor(0.02f, 0.50f),
-    OrnamentAnchor(0.31f, 0.54f),
-    OrnamentAnchor(-0.42f, 0.68f),
-    OrnamentAnchor(-0.14f, 0.67f),
-    OrnamentAnchor(0.16f, 0.69f),
-    OrnamentAnchor(0.43f, 0.68f),
-    OrnamentAnchor(-0.28f, 0.81f),
-    OrnamentAnchor(0.28f, 0.81f),
+    OrnamentAnchor(0.00f, 0.20f),
+    OrnamentAnchor(-0.22f, 0.34f),
+    OrnamentAnchor(0.22f, 0.36f),
+    OrnamentAnchor(-0.38f, 0.51f),
+    OrnamentAnchor(0.00f, 0.49f),
+    OrnamentAnchor(0.38f, 0.52f),
+    OrnamentAnchor(-0.44f, 0.68f),
+    OrnamentAnchor(0.00f, 0.66f),
+    OrnamentAnchor(0.44f, 0.69f),
+    OrnamentAnchor(-0.27f, 0.82f),
+    OrnamentAnchor(0.27f, 0.82f),
 )
 
 private val compactOrnamentAnchors = listOf(
-    OrnamentAnchor(0.00f, 0.26f),
-    OrnamentAnchor(-0.22f, 0.44f),
-    OrnamentAnchor(0.22f, 0.46f),
-    OrnamentAnchor(-0.33f, 0.68f),
-    OrnamentAnchor(0.00f, 0.64f),
-    OrnamentAnchor(0.33f, 0.69f),
+    OrnamentAnchor(0.00f, 0.22f),
+    OrnamentAnchor(-0.26f, 0.42f),
+    OrnamentAnchor(0.26f, 0.44f),
+    OrnamentAnchor(-0.31f, 0.64f),
+    OrnamentAnchor(0.31f, 0.66f),
+    OrnamentAnchor(0.00f, 0.82f),
 )
 
 @Composable
@@ -266,19 +264,23 @@ fun WinterNightScene(
             }
         }
 
-        // 6. Responsive recipient ornaments on tree + overflow chips & directory button at snow base
+        // 6. Responsive randomized recipient ornaments on tree + overflow chips & directory button at snow base
+        val recipientIdsKey = remember(recipients) { recipients.map { it.id }.toSet() }
+        val shuffledOrderIds = remember(recipientIdsKey) { recipients.map { it.id }.shuffled() }
+        val orderedRecipients = remember(recipients, shuffledOrderIds) {
+            val byId = recipients.associateBy { it.id }
+            shuffledOrderIds.mapNotNull { byId[it] }
+        }
+
         val activeAnchors = if (isCompact) compactOrnamentAnchors else ornamentAnchors
-        val treeRecipients = recipients.take(activeAnchors.size)
-        val overflowRecipients = recipients.drop(activeAnchors.size)
+        val treeRecipients = orderedRecipients.take(activeAnchors.size)
+        val overflowRecipients = orderedRecipients.drop(activeAnchors.size)
+        val marginPx = with(density) { 8.dp.roundToPx() }
 
         treeRecipients.forEachIndexed { index, recipient ->
             val anchor = activeAnchors[index]
             val oxPx = treeCenterX + anchor.xFracFromCenter * treeWidth
             val oyPx = treeTopY + anchor.yTreeFrac * treeHeight
-            val pillW = if (isCompact) 74.dp else 88.dp
-            val pillH = if (isCompact) 40.dp else 44.dp
-            val pillWPx = with(density) { pillW.toPx() }
-            val pillHPx = with(density) { pillH.toPx() }
 
             OrnamentTag(
                 recipient = recipient,
@@ -287,13 +289,17 @@ fun WinterNightScene(
                 isCompact = isCompact,
                 onClick = { onRecipientClick(recipient) },
                 modifier = Modifier
-                    .offset {
-                        IntOffset(
-                            (oxPx - pillWPx / 2f).roundToInt(),
-                            (oyPx - pillHPx / 2f).roundToInt(),
-                        )
+                    .layout { measurable, constraints ->
+                        val placeable = measurable.measure(constraints.copy(minWidth = 0, minHeight = 0))
+                        val maxX = (widthPx.roundToInt() - placeable.width - marginPx).coerceAtLeast(marginPx)
+                        val maxY = (heightPx.roundToInt() - placeable.height - marginPx).coerceAtLeast(marginPx)
+                        val x = (oxPx - placeable.width / 2f).roundToInt().coerceIn(marginPx, maxX)
+                        val y = (oyPx - placeable.height / 2f).roundToInt().coerceIn(marginPx, maxY)
+                        layout(placeable.width, placeable.height) {
+                            placeable.placeRelative(x, y)
+                        }
                     }
-                    .width(pillW),
+                    .widthIn(min = if (isCompact) 76.dp else 88.dp, max = 220.dp),
             )
         }
 
@@ -388,8 +394,8 @@ private fun OrnamentTag(
                 color = Color(0xFFF6FAFF),
                 fontSize = if (isCompact) 12.sp else 13.sp,
                 fontWeight = FontWeight.Bold,
+                softWrap = false,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
             )
         }
         Text(

@@ -322,4 +322,71 @@ class ServerApiTest {
 
         db.close()
     }
+
+    @Test
+    fun `ba list matches cohort-prefixed display names via BgmConfig and login`() = testApplication {
+        val baFile = listOf(File(".people/ba.txt"), File("../.people/ba.txt")).first { it.isFile }
+        val bgmConfig = BgmConfig.fromFile(baFile)
+
+        assertEquals(BgmConfig.BA_BGM_VIDEO_ID, bgmConfig.resolveBgmVideoId("심지섭"))
+        assertEquals(BgmConfig.BA_BGM_VIDEO_ID, bgmConfig.resolveBgmVideoId("28기 심지섭"))
+        assertEquals(BgmConfig.DEFAULT_BGM_VIDEO_ID, bgmConfig.resolveBgmVideoId("28기 보라"))
+
+        val db = Database("jdbc:sqlite::memory:")
+        val service = SnowdropService(
+            db = db,
+            timeService = ServerTimeService(MutableClock(Instant.parse("2026-12-24T23:30:00Z"))),
+            bgmConfig = bgmConfig,
+        )
+        val adminCreds = service.ensureInitialAdmin(
+            configuredLoginId = null,
+            configuredPassword = null,
+            credentialOutputFile = null,
+        )!!
+
+        application {
+            configureSnowdropModule(service)
+        }
+
+        val client = createClient {
+            install(ContentNegotiation) {
+                json(Json { ignoreUnknownKeys = true })
+            }
+        }
+
+        val adminLogin: LoginResponse = client.post("/api/auth/login") {
+            contentType(ContentType.Application.Json)
+            setBody(LoginRequest(adminCreds.loginId, adminCreds.password))
+        }.body()
+
+        val bulkRes: BulkCreateUsersResponse = client.post("/api/admin/users/bulk") {
+            header(HttpHeaders.Authorization, "Bearer ${adminLogin.token}")
+            contentType(ContentType.Application.Json)
+            setBody(
+                BulkCreateUsersRequest(
+                    rawLinesText = "28기 정윤원\n28기 보라\n",
+                    isAdmin = false,
+                    addAsRecipient = false,
+                ),
+            )
+        }.body()
+        assertEquals(2, bulkRes.created.size)
+
+        val yoonwon = bulkRes.created[0]
+        val bora = bulkRes.created[1]
+
+        val yoonwonLogin: LoginResponse = client.post("/api/auth/login") {
+            contentType(ContentType.Application.Json)
+            setBody(LoginRequest(yoonwon.loginId, yoonwon.password))
+        }.body()
+        assertEquals(BgmConfig.BA_BGM_VIDEO_ID, yoonwonLogin.user.bgmVideoId)
+
+        val boraLogin: LoginResponse = client.post("/api/auth/login") {
+            contentType(ContentType.Application.Json)
+            setBody(LoginRequest(bora.loginId, bora.password))
+        }.body()
+        assertEquals(BgmConfig.DEFAULT_BGM_VIDEO_ID, boraLogin.user.bgmVideoId)
+
+        db.close()
+    }
 }
