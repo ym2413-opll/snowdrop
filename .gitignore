@@ -9,3 +9,5 @@ shared/build/**
 webApp/build/**
 gradlew
 gradlew.bat
+
+!gradle/libs.versions.toml
