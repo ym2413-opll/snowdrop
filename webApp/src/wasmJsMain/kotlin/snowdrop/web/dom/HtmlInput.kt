@@ -138,7 +138,7 @@ fun HtmlTextField(
     placeholder: String = "",
     isPassword: Boolean = false,
     textColorCss: String = "#F4F8FF",
-    fontFamilyCss: String = "'NanumBaReunJeongSin', sans-serif",
+    fontFamilyCss: String = "'PretendardJP', sans-serif",
     fontSizePx: Int = 15,
     paddingHorizontalPx: Int = 12,
     lightBackground: Boolean = false,

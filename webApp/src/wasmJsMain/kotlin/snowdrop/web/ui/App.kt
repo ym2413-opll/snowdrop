@@ -22,6 +22,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.browser.document
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import snowdrop.shared.model.*
@@ -124,23 +126,30 @@ fun App() {
         modalLoading = false
     }
 
-    // Bootstrap session cookie + server status + local UI/default fonts
+    // Bootstrap Pretendard JP UI font + default handwriting font + session cookie + status before revealing UI
     LaunchedEffect(Unit) {
-        document.getElementById("loading-splash")?.let { splash ->
-            splash.parentNode?.removeChild(splash)
-        }
-        launch { FontLoader.preloadFont(HandwritingFont.BA_REUN_JEONG_SIN) }
-        launch { FontLoader.preloadFont(HandwritingFont.GOM_SIN) }
-        runCatching { ApiClient.getStatus() }.onSuccess(::applyStatus)
-        runCatching { ApiClient.getMe() }
-            .onSuccess { user ->
+        coroutineScope {
+            val uiFontJob = async { FontLoader.preloadUiFont() }
+            val defaultHandwritingJob = async { FontLoader.preloadFont(HandwritingFont.GOM_SIN) }
+            val statusJob = async { runCatching { ApiClient.getStatus() }.getOrNull() }
+            val meJob = async { runCatching { ApiClient.getMe() }.getOrNull() }
+
+            uiFontJob.await()
+            defaultHandwritingJob.await()
+            statusJob.await()?.let(::applyStatus)
+            val user = meJob.await()
+            if (user != null) {
                 currentUser = user
                 runCatching { ApiClient.listRecipients() }.onSuccess { recipients = it }
                 if (!user.isAdmin && user.mustChangePassword) {
                     activeModal = ActiveModal.ChangePassword(isFirstLoginPrompt = true)
                 }
             }
+        }
         isBootstrapping = false
+        document.getElementById("loading-splash")?.let { splash ->
+            splash.parentNode?.removeChild(splash)
+        }
     }
 
     // Apply global YouTube BGM for current user (or default when logged out)
@@ -185,7 +194,11 @@ fun App() {
         }
     }
 
-    val uiFontFamily = FontLoader.rememberHandwritingFontFamily(HandwritingFont.BA_REUN_JEONG_SIN)
+    val uiFontFamily = FontLoader.uiFontFamily
+    if (isBootstrapping || uiFontFamily == null) {
+        Box(modifier = Modifier.fillMaxSize().background(Color(0xFF060B1A)))
+        return
+    }
     val appTypography = remember(uiFontFamily) { snowdropTypography(uiFontFamily) }
 
     MaterialTheme(typography = appTypography) {
@@ -299,7 +312,6 @@ fun App() {
                         Text(
                             text = "ローリングペーパー",
                             color = Color(0xFFF6FAFF),
-                            fontFamily = FontFamily.SansSerif,
                             fontSize = 16.sp,
                             fontWeight = FontWeight.Bold,
                         )
@@ -348,7 +360,6 @@ fun App() {
                         Text(
                             text = "ローリングペーパー",
                             color = Color(0xFFF6FAFF),
-                            fontFamily = FontFamily.SansSerif,
                             fontSize = 18.sp,
                             fontWeight = FontWeight.Bold,
                         )

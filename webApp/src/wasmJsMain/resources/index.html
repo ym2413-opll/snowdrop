@@ -3,42 +3,56 @@
 <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <title>롤링 페이퍼</title>
+    <title>ローリングペーパー</title>
     <style>
+        @font-face {
+            font-family: 'PretendardJP';
+            src: url('/fonts/PretendardJP-Regular.otf') format('opentype');
+            font-weight: 400;
+            font-style: normal;
+            font-display: block;
+        }
+        @font-face {
+            font-family: 'PretendardJP';
+            src: url('/fonts/PretendardJP-Bold.otf') format('opentype');
+            font-weight: 700;
+            font-style: normal;
+            font-display: block;
+        }
         @font-face {
             font-family: 'NanumYeBbeunMinGyeongCe';
             src: url('/fonts/NanumYeBbeunMinGyeongCe.ttf') format('truetype');
-            font-display: swap;
+            font-display: block;
         }
         @font-face {
             font-family: 'NanumGomSinCe';
             src: url('/fonts/NanumGomSinCe.ttf') format('truetype');
-            font-display: swap;
+            font-display: block;
         }
         @font-face {
             font-family: 'NanumDaHaengCe';
             src: url('/fonts/NanumDaHaengCe.ttf') format('truetype');
-            font-display: swap;
+            font-display: block;
         }
         @font-face {
             font-family: 'NanumDdarEGeEomMaGa';
             src: url('/fonts/NanumDdarEGeEomMaGa.ttf') format('truetype');
-            font-display: swap;
+            font-display: block;
         }
         @font-face {
             font-family: 'NanumBuJangNimNunCiCe';
             src: url('/fonts/NanumBuJangNimNunCiCe.ttf') format('truetype');
-            font-display: swap;
+            font-display: block;
         }
         @font-face {
             font-family: 'NanumGoDigANiGoGoDing';
             src: url('/fonts/NanumGoDigANiGoGoDing.ttf') format('truetype');
-            font-display: swap;
+            font-display: block;
         }
         @font-face {
             font-family: 'NanumBaReunJeongSin';
             src: url('/fonts/NanumBaReunJeongSin.ttf') format('truetype');
-            font-display: swap;
+            font-display: block;
         }
 
         html, body {
@@ -48,7 +62,7 @@
             height: 100%;
             overflow: hidden;
             background: #060B1A;
-            font-family: 'NanumBaReunJeongSin', 'Malgun Gothic', sans-serif;
+            font-family: 'PretendardJP', sans-serif;
         }
 
         #compose-root {
@@ -109,15 +123,26 @@
             align-items: center;
             justify-content: center;
             background: radial-gradient(circle at 50% 35%, #162A4C 0%, #060B1A 75%);
-            color: #EEF5FF;
-            font-size: 20px;
-            z-index: 5;
-            pointer-events: none;
+            z-index: 30;
+            pointer-events: auto;
+        }
+
+        .snowdrop-spinner {
+            width: 34px;
+            height: 34px;
+            border: 3px solid rgba(205, 224, 247, 0.22);
+            border-top-color: #E8F2FF;
+            border-radius: 50%;
+            animation: snowdrop-spin 0.85s linear infinite;
+        }
+
+        @keyframes snowdrop-spin {
+            to { transform: rotate(360deg); }
         }
     </style>
 </head>
 <body>
-    <div id="loading-splash">롤링 페이퍼 by 28기 서영민</div>
+    <div id="loading-splash"><div class="snowdrop-spinner" aria-label="Loading"></div></div>
     <div id="compose-root"></div>
     <div id="dom-overlay"></div>
     <div id="bgm-player" aria-hidden="true"></div>

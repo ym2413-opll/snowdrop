@@ -392,7 +392,7 @@ fun AdminModal(
                                             value = bulkLinesText,
                                             onValueChange = { bulkLinesText = it },
                                             placeholder = "줄마다 이름을 입력하거나 txt 파일을 선택하세요",
-                                            fontFamilyCss = "'NanumBaReunJeongSin', sans-serif",
+                                            fontFamilyCss = "'PretendardJP', sans-serif",
                                             fontSizePx = 14,
                                             paddingPx = 10,
                                             modifier = Modifier

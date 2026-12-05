@@ -159,7 +159,8 @@ fun PaperCard(
     onEditClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val fontFamily = FontLoader.rememberHandwritingFontFamily(note.font)
+    val handwritingFamily = FontLoader.rememberHandwritingFontFamilyOrNull(note.font)
+    val uiFamily = FontLoader.uiFontFamily
     val textColor = Color(note.paperDesign.textHex)
     val accentColor = Color(note.paperDesign.accentHex)
 
@@ -178,7 +179,7 @@ fun PaperCard(
                 Text(
                     text = "${note.recipientName}에게",
                     color = accentColor,
-                    fontFamily = fontFamily,
+                    fontFamily = handwritingFamily ?: uiFamily,
                     fontSize = if (isCompact) 18.sp else 20.sp,
                     fontWeight = FontWeight.Bold,
                 )
@@ -197,14 +198,30 @@ fun PaperCard(
                 }
             }
 
-            Text(
-                text = note.content,
-                color = textColor,
-                fontFamily = fontFamily,
-                fontSize = if (isCompact) 21.sp else 25.sp,
-                fontWeight = FontWeight.Bold,
-                lineHeight = if (isCompact) 30.sp else 35.sp,
-            )
+            if (handwritingFamily == null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(if (isCompact) 44.dp else 52.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    Text(
+                        text = "불러오는 중...",
+                        color = textColor.copy(alpha = 0.55f),
+                        fontFamily = uiFamily,
+                        fontSize = 13.sp,
+                    )
+                }
+            } else {
+                Text(
+                    text = note.content,
+                    color = textColor,
+                    fontFamily = handwritingFamily,
+                    fontSize = if (isCompact) 21.sp else 25.sp,
+                    fontWeight = FontWeight.Bold,
+                    lineHeight = if (isCompact) 30.sp else 35.sp,
+                )
+            }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -222,11 +239,11 @@ fun PaperCard(
                     !note.authorDisplayName.isNullOrBlank() -> note.authorDisplayName!!
                     else -> ""
                 }
-                if (fromLabel.isNotEmpty()) {
+                if (fromLabel.isNotEmpty() && handwritingFamily != null) {
                     Text(
                         text = fromLabel,
                         color = accentColor,
-                        fontFamily = fontFamily,
+                        fontFamily = handwritingFamily,
                         fontSize = if (isCompact) 17.sp else 19.sp,
                         fontWeight = FontWeight.Bold,
                     )
