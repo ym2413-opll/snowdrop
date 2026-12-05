@@ -1,0 +1,272 @@
+package snowdrop.web.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import snowdrop.shared.model.HandwritingFont
+import snowdrop.shared.model.NoteDto
+import snowdrop.shared.model.PaperDesign
+import snowdrop.web.dom.HtmlTextArea
+import snowdrop.web.dom.LocalDomClipBounds
+import snowdrop.web.font.FontLoader
+
+private fun Long.toCssHex(): String {
+    val rgb = (this and 0xFFFFFFL).toString(16).padStart(6, '0').uppercase()
+    return "#$rgb"
+}
+
+@Composable
+fun NoteEditorModal(
+    recipientName: String,
+    editingNote: NoteDto?,
+    isSaving: Boolean,
+    errorMessage: String?,
+    onSave: (content: String, isAnonymous: Boolean, design: PaperDesign, font: HandwritingFont) -> Unit,
+    onClose: () -> Unit,
+) {
+    var content by remember(editingNote?.id) { mutableStateOf(editingNote?.content.orEmpty()) }
+    var isAnonymous by remember(editingNote?.id) { mutableStateOf(editingNote?.isAnonymous ?: false) }
+    var selectedDesign by remember(editingNote?.id) {
+        mutableStateOf(editingNote?.paperDesign ?: PaperDesign.WARM_CREAM)
+    }
+    var selectedFont by remember(editingNote?.id) {
+        mutableStateOf(editingNote?.font ?: HandwritingFont.GOM_SIN)
+    }
+
+    val previewFontFamily = FontLoader.rememberHandwritingFontFamily(selectedFont)
+    val isLightPaper = selectedDesign == PaperDesign.WARM_CREAM || selectedDesign == PaperDesign.FROST_BLUE
+    var scrollViewportBounds by remember { mutableStateOf<Rect?>(null) }
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xAA040814)),
+        contentAlignment = Alignment.Center,
+    ) {
+        val isCompact = maxWidth < 600.dp
+
+        Column(
+            modifier = Modifier
+                .widthIn(max = 680.dp)
+                .fillMaxWidth(if (isCompact) 0.96f else 0.92f)
+                .fillMaxHeight(if (isCompact) 0.92f else 0.88f)
+                .clip(RoundedCornerShape(22.dp))
+                .background(Color(0xF50E1E3A))
+                .border(1.dp, Color(0x55A7C6ED), RoundedCornerShape(22.dp))
+                .padding(if (isCompact) 16.dp else 22.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "${recipientName}에게",
+                    color = Color(0xFFF5F9FF),
+                    fontSize = if (isCompact) 18.sp else 20.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                TextButton(onClick = onClose) {
+                    Text("닫기", color = Color(0xFFCDE0F7), fontSize = 14.sp)
+                }
+            }
+
+            CompositionLocalProvider(LocalDomClipBounds provides scrollViewportBounds) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .onGloballyPositioned { scrollViewportBounds = it.boundsInWindow() }
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        ChoicePill(
+                            label = "공개",
+                            selected = !isAnonymous,
+                            onClick = { isAnonymous = false },
+                        )
+                        ChoicePill(
+                            label = "익명",
+                            selected = isAnonymous,
+                            onClick = { isAnonymous = true },
+                        )
+                    }
+
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("디자인", color = Color(0xFFD6E6FA), fontSize = 13.sp)
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            PaperDesign.entries.forEach { design ->
+                                val active = design == selectedDesign
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (active) Color(0xFF284D7E) else Color(0xFF15294C))
+                                        .border(
+                                            width = if (active) 1.5.dp else 1.dp,
+                                            color = if (active) Color(0xFFFFDF80) else Color(0x448AB2DE),
+                                            shape = RoundedCornerShape(10.dp),
+                                        )
+                                        .clickable { selectedDesign = design }
+                                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(14.dp)
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .background(Color(design.backgroundHex))
+                                            .border(1.dp, Color(design.borderHex), RoundedCornerShape(4.dp)),
+                                    )
+                                    Text(
+                                        text = design.koreanName,
+                                        color = Color(0xFFF2F7FF),
+                                        fontSize = 12.sp,
+                                        fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("글꼴", color = Color(0xFFD6E6FA), fontSize = 13.sp)
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            HandwritingFont.entries.forEach { font ->
+                                ChoicePill(
+                                    label = font.koreanName,
+                                    selected = font == selectedFont,
+                                    onClick = { selectedFont = font },
+                                )
+                            }
+                        }
+                    }
+
+                    PaperSurface(
+                        design = selectedDesign,
+                        seedKey = "editor-${selectedDesign.name}",
+                    ) {
+                        Text(
+                            text = "${recipientName}에게",
+                            color = Color(selectedDesign.accentHex),
+                            fontFamily = previewFontFamily,
+                            fontSize = if (isCompact) 18.sp else 20.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+
+                        HtmlTextArea(
+                            value = content,
+                            onValueChange = { content = it },
+                            placeholder = "내용을 적어 주세요",
+                            textColorCss = selectedDesign.textHex.toCssHex(),
+                            fontFamilyCss = "'${selectedFont.cssFamily}', sans-serif",
+                            fontSizePx = if (isCompact) 21 else 25,
+                            paddingPx = 4,
+                            lightBackground = isLightPaper,
+                            boldHandwriting = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(if (isCompact) 165.dp else 195.dp),
+                        )
+
+                        Text(
+                            text = if (isAnonymous) "익명" else "작성자 공개",
+                            color = Color(selectedDesign.accentHex),
+                            fontFamily = previewFontFamily,
+                            fontSize = if (isCompact) 16.sp else 18.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.align(Alignment.End),
+                        )
+                    }
+                }
+            }
+
+            if (!errorMessage.isNullOrBlank()) {
+                Text(errorMessage, color = Color(0xFFFFA8B0), fontSize = 13.sp)
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(onClick = onClose, enabled = !isSaving) {
+                    Text("닫기", color = Color(0xFFC3D7F0))
+                }
+                Spacer(Modifier.width(8.dp))
+                Button(
+                    onClick = { onSave(content, isAnonymous, selectedDesign, selectedFont) },
+                    enabled = !isSaving,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color(0xFF3E78B2),
+                        contentColor = Color.White,
+                    ),
+                    shape = RoundedCornerShape(12.dp),
+                ) {
+                    Text(
+                        text = if (isSaving) "저장 중..." else "저장",
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ChoicePill(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (selected) Color(0xFF284D7E) else Color(0xFF15294C))
+            .border(
+                width = if (selected) 1.5.dp else 1.dp,
+                color = if (selected) Color(0xFFFFDF80) else Color(0x448AB2DE),
+                shape = RoundedCornerShape(10.dp),
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+    ) {
+        Text(
+            text = label,
+            color = if (selected) Color(0xFFFFF5D4) else Color(0xFFD2E4FA),
+            fontSize = 12.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+        )
+    }
+}

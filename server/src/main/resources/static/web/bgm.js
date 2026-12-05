@@ -1,0 +1,152 @@
+(function () {
+    var currentVideoId = null;
+    var pendingVideoId = null;
+    var player = null;
+    var apiRequested = false;
+    var apiReady = false;
+    var userMuted = false;
+    var hasUserInteracted = false;
+    var lastState = 'idle';
+
+    function loadYouTubeApi() {
+        if (apiRequested) return;
+        apiRequested = true;
+        var prevReady = window.onYouTubeIframeAPIReady;
+        window.onYouTubeIframeAPIReady = function () {
+            apiReady = true;
+            if (typeof prevReady === 'function') prevReady();
+            ensurePlayer();
+        };
+        var tag = document.createElement('script');
+        tag.src = 'https://www.youtube.com/iframe_api';
+        var firstScript = document.getElementsByTagName('script')[0];
+        if (firstScript && firstScript.parentNode) {
+            firstScript.parentNode.insertBefore(tag, firstScript);
+        } else {
+            document.head.appendChild(tag);
+        }
+    }
+
+    function applyPlaybackState(target) {
+        if (!target || typeof target.playVideo !== 'function') return;
+        try {
+            target.setVolume(45);
+            if (userMuted) {
+                target.mute();
+                lastState = 'muted';
+            } else if (hasUserInteracted) {
+                target.unMute();
+                target.playVideo();
+                lastState = 'playing';
+            } else {
+                target.mute();
+                target.playVideo();
+                lastState = 'ready';
+            }
+        } catch (e) {}
+    }
+
+    function ensurePlayer() {
+        if (!apiReady || !window.YT || !window.YT.Player) return;
+        var targetId = pendingVideoId || currentVideoId;
+        if (!targetId) return;
+
+        if (!player) {
+            currentVideoId = targetId;
+            player = new window.YT.Player('bgm-player', {
+                height: '1',
+                width: '1',
+                videoId: targetId,
+                playerVars: {
+                    autoplay: 1,
+                    controls: 0,
+                    disablekb: 1,
+                    fs: 0,
+                    loop: 1,
+                    playlist: targetId,
+                    playsinline: 1,
+                    rel: 0
+                },
+                events: {
+                    onReady: function (ev) {
+                        applyPlaybackState(ev.target);
+                    },
+                    onStateChange: function (ev) {
+                        // YT.PlayerState.ENDED === 0
+                        if (ev.data === 0) {
+                            try {
+                                ev.target.playVideo();
+                            } catch (e) {}
+                        } else if (ev.data === 1) {
+                            lastState = userMuted ? 'muted' : 'playing';
+                        }
+                    },
+                    onError: function () {
+                        lastState = 'error';
+                    }
+                }
+            });
+        } else if (currentVideoId !== targetId) {
+            currentVideoId = targetId;
+            try {
+                player.loadPlaylist({
+                    playlist: [targetId],
+                    index: 0,
+                    startSeconds: 0
+                });
+                player.setLoop(true);
+                applyPlaybackState(player);
+            } catch (e) {
+                lastState = 'error';
+            }
+        }
+    }
+
+    function onInteraction() {
+        hasUserInteracted = true;
+        if (player && typeof player.playVideo === 'function' && lastState !== 'playing' && !userMuted) {
+            applyPlaybackState(player);
+        }
+    }
+
+    window.addEventListener('pointerdown', onInteraction, { passive: true });
+    window.addEventListener('keydown', onInteraction, { passive: true });
+
+    window.__snowdropBgm = {
+        setVideo: function (videoId) {
+            if (!videoId) return;
+            pendingVideoId = videoId;
+            loadYouTubeApi();
+            ensurePlayer();
+        },
+        toggleMute: function () {
+            hasUserInteracted = true;
+            userMuted = !userMuted;
+            if (player && typeof player.mute === 'function') {
+                try {
+                    if (userMuted) {
+                        player.mute();
+                        lastState = 'muted';
+                    } else {
+                        player.unMute();
+                        player.setVolume(45);
+                        player.playVideo();
+                        lastState = 'playing';
+                    }
+                } catch (e) {
+                    lastState = 'error';
+                }
+            }
+            return userMuted;
+        },
+        isMuted: function () {
+            return userMuted;
+        },
+        getState: function () {
+            return lastState;
+        },
+        currentVideo: function () {
+            return currentVideoId || pendingVideoId || '';
+        }
+    };
+})();

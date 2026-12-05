@@ -1,0 +1,244 @@
+package snowdrop.shared.model
+
+import kotlinx.serialization.Serializable
+
+@Serializable
+enum class PaperDesign(
+    val koreanName: String,
+    val backgroundHex: Long,
+    val borderHex: Long,
+    val textHex: Long,
+    val accentHex: Long,
+) {
+    SNOWY_NIGHT(
+        koreanName = "눈 내리는 밤",
+        backgroundHex = 0xFF152238,
+        borderHex = 0xFF6B8BB8,
+        textHex = 0xFFF3F7FF,
+        accentHex = 0xFF9AC5F4,
+    ),
+    WARM_CREAM(
+        koreanName = "따뜻한 미색 종이",
+        backgroundHex = 0xFFFFF8EC,
+        borderHex = 0xFFD9BE93,
+        textHex = 0xFF3E2D20,
+        accentHex = 0xFFB8743B,
+    ),
+    PINE_GREEN(
+        koreanName = "푸른 솔잎",
+        backgroundHex = 0xFF17352A,
+        borderHex = 0xFF5D967B,
+        textHex = 0xFFF0F8F2,
+        accentHex = 0xFF9BE0BA,
+    ),
+    BERRY_RED(
+        koreanName = "붉은 열매",
+        backgroundHex = 0xFF4A1922,
+        borderHex = 0xFFC26A78,
+        textHex = 0xFFFFF3F5,
+        accentHex = 0xFFF7A8B4,
+    ),
+    FROST_BLUE(
+        koreanName = "서리꽃 하늘",
+        backgroundHex = 0xFFEAF4FF,
+        borderHex = 0xFF8AB4DF,
+        textHex = 0xFF1B334E,
+        accentHex = 0xFF3A72AB,
+    ),
+    STARLIGHT_GOLD(
+        koreanName = "별빛 노을",
+        backgroundHex = 0xFF2B2316,
+        borderHex = 0xFFD4AC58,
+        textHex = 0xFFFFF6DE,
+        accentHex = 0xFFF4D078,
+    ),
+}
+
+@Serializable
+enum class HandwritingFont(
+    val koreanName: String,
+    val fileName: String,
+    val cssFamily: String,
+) {
+    YE_BBEUN_MIN_GYEONG(
+        koreanName = "나눔손글씨 예쁜 민경체",
+        fileName = "NanumYeBbeunMinGyeongCe.ttf",
+        cssFamily = "NanumYeBbeunMinGyeongCe",
+    ),
+    GOM_SIN(
+        koreanName = "나눔손글씨 곰신체",
+        fileName = "NanumGomSinCe.ttf",
+        cssFamily = "NanumGomSinCe",
+    ),
+    DA_HAENG(
+        koreanName = "나눔손글씨 다행체",
+        fileName = "NanumDaHaengCe.ttf",
+        cssFamily = "NanumDaHaengCe",
+    ),
+    DDAR_E_GE_EOM_MA_GA(
+        koreanName = "나눔손글씨 딸에게 엄마가",
+        fileName = "NanumDdarEGeEomMaGa.ttf",
+        cssFamily = "NanumDdarEGeEomMaGa",
+    ),
+    BU_JANG_NIM_NUN_CI(
+        koreanName = "나눔손글씨 부장님 눈치체",
+        fileName = "NanumBuJangNimNunCiCe.ttf",
+        cssFamily = "NanumBuJangNimNunCiCe",
+    ),
+    GO_DIG_A_NI_GO(
+        koreanName = "나눔손글씨 고딕 아니고 고딩",
+        fileName = "NanumGoDigANiGoGoDing.ttf",
+        cssFamily = "NanumGoDigANiGoGoDing",
+    ),
+    BA_REUN_JEONG_SIN(
+        koreanName = "나눔손글씨 바른정신",
+        fileName = "NanumBaReunJeongSin.ttf",
+        cssFamily = "NanumBaReunJeongSin",
+    ),
+}
+
+@Serializable
+data class ServerStatusDto(
+    val settingsId: String,
+    val serverEpochMillis: Long,
+    val unlockEpochMillis: Long,
+    val offsetMinutes: Int,
+    val isUnlocked: Boolean,
+    val isWritingLocked: Boolean,
+    val defaultBgmVideoId: String = "IPCu6Yxk1NM",
+)
+
+@Serializable
+data class UserInfoDto(
+    val id: String,
+    val loginId: String,
+    val displayName: String,
+    val isAdmin: Boolean,
+    val mustChangePassword: Boolean,
+    val bgmVideoId: String,
+)
+
+@Serializable
+data class LoginRequest(
+    val loginId: String,
+    val password: String,
+)
+
+@Serializable
+data class LoginResponse(
+    val token: String,
+    val sessionId: String,
+    val user: UserInfoDto,
+    val status: ServerStatusDto,
+)
+
+@Serializable
+data class ChangePasswordRequest(
+    val currentPassword: String,
+    val newPassword: String,
+)
+
+@Serializable
+data class RecipientDto(
+    val id: String,
+    val userId: String,
+    val name: String,
+    val noteCount: Int,
+    val myNoteCount: Int,
+    val createdAtMillis: Long,
+)
+
+@Serializable
+data class NoteDto(
+    val id: String,
+    val recipientId: String,
+    val recipientName: String,
+    val content: String,
+    val isAnonymous: Boolean,
+    val authorDisplayName: String?,
+    val isMine: Boolean,
+    val paperDesign: PaperDesign,
+    val font: HandwritingFont,
+    val createdAtMillis: Long,
+    val updatedAtMillis: Long,
+)
+
+@Serializable
+data class CreateOrUpdateNoteRequest(
+    val content: String,
+    val isAnonymous: Boolean,
+    val paperDesign: PaperDesign,
+    val font: HandwritingFont,
+)
+
+@Serializable
+data class AdminNoteDto(
+    val id: String,
+    val recipientId: String,
+    val recipientName: String,
+    val authorLoginId: String?,
+    val authorDisplayName: String?,
+    val isAnonymous: Boolean,
+    val contentPreview: String,
+    val paperDesign: PaperDesign,
+    val font: HandwritingFont,
+    val updatedAtMillis: Long,
+)
+
+@Serializable
+data class CreateRecipientRequest(
+    val userId: String,
+)
+
+@Serializable
+data class CreateUserRequest(
+    val displayName: String,
+    val isAdmin: Boolean = false,
+    val addAsRecipient: Boolean = true,
+)
+
+@Serializable
+data class BulkCreateUsersRequest(
+    val rawLinesText: String,
+    val isAdmin: Boolean = false,
+    val addAsRecipient: Boolean = true,
+)
+
+@Serializable
+data class CreatedAccountCredentialDto(
+    val userId: String,
+    val displayName: String,
+    val loginId: String,
+    val password: String,
+    val isAdmin: Boolean,
+)
+
+@Serializable
+data class BulkCreateUsersResponse(
+    val created: List<CreatedAccountCredentialDto>,
+    val skippedCount: Int,
+)
+
+@Serializable
+data class AdminUserSummaryDto(
+    val id: String,
+    val loginId: String,
+    val displayName: String,
+    val isAdmin: Boolean,
+    val createdAtMillis: Long,
+)
+
+@Serializable
+data class UpdateWritingLockRequest(
+    val locked: Boolean,
+)
+
+@Serializable
+data class UpdateTimezoneOffsetRequest(
+    val offsetMinutes: Int,
+)
+
+@Serializable
+data class ApiErrorDto(
+    val message: String,
+)

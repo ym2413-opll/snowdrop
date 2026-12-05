@@ -1,0 +1,11 @@
+.gradle/**
+.idea/**
+.kotlin/**
+build/**
+gradle/**
+kotlin-js-store/**
+server/build/**
+shared/build/**
+webApp/build/**
+gradlew
+gradlew.bat

@@ -1,0 +1,28 @@
+package snowdrop.server
+
+import io.ktor.server.engine.*
+import io.ktor.server.netty.*
+
+fun main() {
+    val host = System.getenv("SNOWDROP_HOST")?.takeIf { it.isNotBlank() } ?: "127.0.0.1"
+    val port = System.getenv("SNOWDROP_PORT")?.toIntOrNull() ?: 8080
+    val dbPath = System.getenv("SNOWDROP_DB_PATH")?.takeIf { it.isNotBlank() } ?: "data/snowdrop.db"
+
+    val database = Database("jdbc:sqlite:$dbPath")
+    val service = SnowdropService(database)
+    val initialAdmin = service.ensureInitialAdmin()
+
+    if (initialAdmin != null) {
+        println("==========================================================")
+        println(" 눈꽃편지 최초 관리자 계정이 만들어졌어요.")
+        println(" 식별자: ${initialAdmin.userId}")
+        println(" ID: ${initialAdmin.loginId}")
+        println(" 비밀번호: ${initialAdmin.password}")
+        println(" (data/initial-admin.txt 파일에도 적어 두었어요.)")
+        println("==========================================================")
+    }
+
+    embeddedServer(Netty, port = port, host = host) {
+        configureSnowdropModule(service)
+    }.start(wait = true)
+}
