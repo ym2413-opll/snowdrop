@@ -82,7 +82,7 @@ fun NoteEditorModal(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "${recipientName}에게",
+                    text = "${formatHonorific(recipientName)}에게",
                     color = Color(0xFFF5F9FF),
                     fontSize = if (isCompact) 18.sp else 20.sp,
                     fontWeight = FontWeight.Bold,
@@ -178,7 +178,7 @@ fun NoteEditorModal(
                         seedKey = "editor-${selectedDesign.name}",
                     ) {
                         Text(
-                            text = "${recipientName}에게",
+                            text = "${formatHonorific(recipientName)}에게",
                             color = Color(selectedDesign.accentHex),
                             fontFamily = previewFontFamily,
                             fontSize = if (isCompact) 18.sp else 20.sp,

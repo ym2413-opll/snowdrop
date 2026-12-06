@@ -157,6 +157,9 @@ fun PaperCard(
     note: NoteDto,
     canEdit: Boolean,
     onEditClick: () -> Unit,
+    isReplyUnlocked: Boolean = false,
+    canReply: Boolean = false,
+    onReplyClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val handwritingFamily = FontLoader.rememberHandwritingFontFamilyOrNull(note.font)
@@ -167,85 +170,184 @@ fun PaperCard(
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
         val isCompact = maxWidth < 460.dp
 
-        PaperSurface(
-            design = note.paperDesign,
-            seedKey = note.id,
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+            PaperSurface(
+                design = note.paperDesign,
+                seedKey = note.id,
             ) {
-                Text(
-                    text = "${note.recipientName}에게",
-                    color = accentColor,
-                    fontFamily = handwritingFamily ?: uiFamily,
-                    fontSize = if (isCompact) 18.sp else 20.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-                if (canEdit) {
-                    TextButton(
-                        onClick = onEditClick,
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "${formatHonorific(note.recipientName)}에게",
+                        color = accentColor,
+                        fontFamily = handwritingFamily ?: uiFamily,
+                        fontSize = if (isCompact) 18.sp else 20.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    if (canEdit) {
+                        TextButton(
+                            onClick = onEditClick,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                text = "수정",
+                                color = accentColor,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
+                }
+
+                if (handwritingFamily == null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(if (isCompact) 44.dp else 52.dp),
+                        contentAlignment = Alignment.CenterStart,
                     ) {
                         Text(
-                            text = "수정",
-                            color = accentColor,
+                            text = "불러오는 중...",
+                            color = textColor.copy(alpha = 0.55f),
+                            fontFamily = uiFamily,
                             fontSize = 13.sp,
+                        )
+                    }
+                } else {
+                    Text(
+                        text = note.content,
+                        color = textColor,
+                        fontFamily = handwritingFamily,
+                        fontSize = if (isCompact) 21.sp else 25.sp,
+                        fontWeight = FontWeight.Bold,
+                        lineHeight = if (isCompact) 30.sp else 35.sp,
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = note.id,
+                        color = textColor.copy(alpha = 0.42f),
+                        fontSize = 10.sp,
+                    )
+                    val fromLabel = when {
+                        note.isAnonymous && note.isMine -> "익명 (내 글)"
+                        note.isAnonymous -> "익명"
+                        !note.authorDisplayName.isNullOrBlank() -> formatHonorific(note.authorDisplayName!!)
+                        else -> ""
+                    }
+                    if (fromLabel.isNotEmpty() && handwritingFamily != null) {
+                        Text(
+                            text = fromLabel,
+                            color = accentColor,
+                            fontFamily = handwritingFamily,
+                            fontSize = if (isCompact) 17.sp else 19.sp,
                             fontWeight = FontWeight.Bold,
                         )
                     }
                 }
+
+                if (canReply && onReplyClick != null) {
+                    val replyBtnLabel = when {
+                        note.reply != null -> "답장 수정"
+                        note.isAnonymous || note.authorDisplayName.isNullOrBlank() -> "누군가에게 답장 보내기"
+                        else -> "${formatHonorific(note.authorDisplayName!!)}에게 답장 보내기"
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        TextButton(
+                            onClick = onReplyClick,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                text = replyBtnLabel,
+                                color = accentColor,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
+                }
             }
 
-            if (handwritingFamily == null) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(if (isCompact) 44.dp else 52.dp),
-                    contentAlignment = Alignment.CenterStart,
+            val reply = note.reply
+            if (reply != null) {
+                val replyFontFamily = FontLoader.rememberHandwritingFontFamilyOrNull(reply.font)
+                val replyTextColor = Color(reply.paperDesign.textHex)
+                val replyAccentColor = Color(reply.paperDesign.accentHex)
+
+                PaperSurface(
+                    design = reply.paperDesign,
+                    seedKey = reply.id,
+                    modifier = Modifier.padding(start = if (isCompact) 14.dp else 24.dp),
                 ) {
-                    Text(
-                        text = "불러오는 중...",
-                        color = textColor.copy(alpha = 0.55f),
-                        fontFamily = uiFamily,
-                        fontSize = 13.sp,
-                    )
-                }
-            } else {
-                Text(
-                    text = note.content,
-                    color = textColor,
-                    fontFamily = handwritingFamily,
-                    fontSize = if (isCompact) 21.sp else 25.sp,
-                    fontWeight = FontWeight.Bold,
-                    lineHeight = if (isCompact) 30.sp else 35.sp,
-                )
-            }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "${formatHonorific(reply.authorDisplayName)}의 답장",
+                            color = replyAccentColor,
+                            fontFamily = replyFontFamily ?: uiFamily,
+                            fontSize = if (isCompact) 16.sp else 18.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        if (!isReplyUnlocked && reply.isMine) {
+                            Text(
+                                text = "1월 1일 공개",
+                                color = replyAccentColor,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .border(1.dp, replyAccentColor.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
+                                    .padding(horizontal = 7.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = note.id,
-                    color = textColor.copy(alpha = 0.42f),
-                    fontSize = 10.sp,
-                )
-                val fromLabel = when {
-                    note.isAnonymous && note.isMine -> "익명 (내 글)"
-                    note.isAnonymous -> "익명"
-                    !note.authorDisplayName.isNullOrBlank() -> note.authorDisplayName!!
-                    else -> ""
-                }
-                if (fromLabel.isNotEmpty() && handwritingFamily != null) {
+                    if (replyFontFamily == null) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(if (isCompact) 36.dp else 44.dp),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            Text(
+                                text = "불러오는 중...",
+                                color = replyTextColor.copy(alpha = 0.55f),
+                                fontFamily = uiFamily,
+                                fontSize = 13.sp,
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = reply.content,
+                            color = replyTextColor,
+                            fontFamily = replyFontFamily,
+                            fontSize = if (isCompact) 19.sp else 23.sp,
+                            fontWeight = FontWeight.Bold,
+                            lineHeight = if (isCompact) 28.sp else 33.sp,
+                        )
+                    }
+
                     Text(
-                        text = fromLabel,
-                        color = accentColor,
-                        fontFamily = handwritingFamily,
-                        fontSize = if (isCompact) 17.sp else 19.sp,
-                        fontWeight = FontWeight.Bold,
+                        text = reply.id,
+                        color = replyTextColor.copy(alpha = 0.42f),
+                        fontSize = 10.sp,
                     )
                 }
             }

@@ -18,6 +18,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import snowdrop.shared.model.RecipientDto
+import snowdrop.shared.search.KoreanSearchMatcher
 import snowdrop.web.dom.HtmlTextField
 
 @Composable
@@ -30,7 +31,14 @@ fun RecipientsListModal(
     var query by remember { mutableStateOf("") }
     val filtered = remember(recipients, query) {
         val q = query.trim()
-        if (q.isEmpty()) recipients else recipients.filter { it.name.contains(q, ignoreCase = true) }
+        if (q.isEmpty()) {
+            recipients
+        } else {
+            recipients.filter {
+                KoreanSearchMatcher.matches(it.name, q) ||
+                    KoreanSearchMatcher.matches(formatHonorific(it.name), q)
+            }
+        }
     }
 
     BoxWithConstraints(
@@ -121,7 +129,7 @@ fun RecipientsListModal(
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         Text(
-                                            text = rec.name,
+                                            text = formatHonorific(rec.name),
                                             color = Color(0xFFF5F9FF),
                                             fontSize = 15.sp,
                                             fontWeight = FontWeight.Bold,

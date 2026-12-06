@@ -9,5 +9,9 @@ shared/build/**
 webApp/build/**
 gradlew
 gradlew.bat
+data/
+*.db
+*.db-wal
+*.db-shm
 
 !gradle/libs.versions.toml

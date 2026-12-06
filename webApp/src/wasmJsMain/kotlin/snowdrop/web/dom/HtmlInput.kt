@@ -23,6 +23,37 @@ val LocalDomClipBounds = compositionLocalOf<Rect?> { null }
 
 private fun jsDevicePixelRatio(): Double = js("window.devicePixelRatio || 1")
 
+private fun jsAddVisualViewportListener(onChanged: () -> Unit): Int = js(
+    """
+    (function() {
+        var map = window.__snowdropVvHandlers || (window.__snowdropVvHandlers = {});
+        var id = (window.__snowdropVvNextId = (window.__snowdropVvNextId || 0) + 1);
+        var handler = function() { onChanged(); };
+        map[id] = handler;
+        if (window.visualViewport) {
+            window.visualViewport.addEventListener('resize', handler);
+            window.visualViewport.addEventListener('scroll', handler);
+        }
+        return id;
+    })()
+    """,
+)
+
+private fun jsRemoveVisualViewportListener(id: Int): Unit = js(
+    """
+    (function() {
+        var map = window.__snowdropVvHandlers;
+        if (!map || !map[id]) return;
+        var handler = map[id];
+        delete map[id];
+        if (window.visualViewport) {
+            window.visualViewport.removeEventListener('resize', handler);
+            window.visualViewport.removeEventListener('scroll', handler);
+        }
+    })()
+    """,
+)
+
 private fun jsPickTextFile(onLoaded: (String) -> Unit): Unit = js(
     """
     (function() {
@@ -97,8 +128,9 @@ private fun applyElementBoundsAndClip(
     element.style.width = "${width}px"
     element.style.height = "${height}px"
 
+    val isFocused = document.activeElement == element
     if (clipBounds == null) {
-        element.style.visibility = "visible"
+        element.style.opacity = "1"
         element.style.setProperty("pointer-events", "auto")
         element.style.setProperty("clip-path", "none")
         return
@@ -117,10 +149,17 @@ private fun applyElementBoundsAndClip(
     val visibleW = width - insetLeft - insetRight
     val visibleH = height - insetTop - insetBottom
     if (visibleW <= 1.0 || visibleH <= 1.0) {
-        element.style.visibility = "hidden"
-        element.style.setProperty("pointer-events", "none")
+        if (isFocused) {
+            element.style.opacity = "1"
+            element.style.setProperty("pointer-events", "auto")
+            element.style.setProperty("clip-path", "none")
+        } else {
+            element.style.opacity = "0"
+            element.style.setProperty("pointer-events", "none")
+            element.style.setProperty("clip-path", "inset(100%)")
+        }
     } else {
-        element.style.visibility = "visible"
+        element.style.opacity = "1"
         element.style.setProperty("pointer-events", "auto")
         element.style.setProperty("clip-path", "inset(${insetTop}px ${insetRight}px ${insetBottom}px ${insetLeft}px)")
     }
@@ -139,7 +178,7 @@ fun HtmlTextField(
     isPassword: Boolean = false,
     textColorCss: String = "#F4F8FF",
     fontFamilyCss: String = "'PretendardJP', sans-serif",
-    fontSizePx: Int = 15,
+    fontSizePx: Int = 16,
     paddingHorizontalPx: Int = 12,
     lightBackground: Boolean = false,
     enabled: Boolean = true,
@@ -158,6 +197,8 @@ fun HtmlTextField(
             type = if (isPassword) "password" else "text"
             this.placeholder = placeholder
             autocomplete = if (isPassword) "current-password" else "off"
+            setAttribute("autocapitalize", "none")
+            setAttribute("autocorrect", "off")
             setAttribute("spellcheck", "false")
         }
     }
@@ -169,7 +210,7 @@ fun HtmlTextField(
         inputElement.disabled = !enabled
         inputElement.style.color = textColorCss
         inputElement.style.fontFamily = fontFamilyCss
-        inputElement.style.fontSize = "${fontSizePx}px"
+        inputElement.style.fontSize = "${fontSizePx.coerceAtLeast(16)}px"
         inputElement.style.padding = "0 ${paddingHorizontalPx}px"
     }
 
@@ -188,6 +229,9 @@ fun HtmlTextField(
         overlay?.appendChild(inputElement)
         inputElement.value = value
 
+        val reposition = {
+            applyElementBoundsAndClip(inputElement, lastCoords, latestClipBounds)
+        }
         val onCompStart: (Event) -> Unit = { isComposing = true }
         val onCompEnd: (Event) -> Unit = {
             isComposing = false
@@ -202,21 +246,24 @@ fun HtmlTextField(
                 latestOnSubmit?.invoke()
             }
         }
-        val onResize: (Event) -> Unit = {
-            applyElementBoundsAndClip(inputElement, lastCoords, latestClipBounds)
-        }
+        val onResize: (Event) -> Unit = { reposition() }
+        val onFocus: (Event) -> Unit = { reposition() }
 
         inputElement.addEventListener("compositionstart", onCompStart)
         inputElement.addEventListener("compositionend", onCompEnd)
         inputElement.addEventListener("input", onInput)
         inputElement.addEventListener("keydown", onKeyDown)
+        inputElement.addEventListener("focus", onFocus)
         window.addEventListener("resize", onResize)
+        val vvListenerId = jsAddVisualViewportListener(reposition)
 
         onDispose {
+            jsRemoveVisualViewportListener(vvListenerId)
             inputElement.removeEventListener("compositionstart", onCompStart)
             inputElement.removeEventListener("compositionend", onCompEnd)
             inputElement.removeEventListener("input", onInput)
             inputElement.removeEventListener("keydown", onKeyDown)
+            inputElement.removeEventListener("focus", onFocus)
             window.removeEventListener("resize", onResize)
             inputElement.parentNode?.removeChild(inputElement)
         }
@@ -268,7 +315,7 @@ fun HtmlTextArea(
         textareaElement.disabled = !enabled
         textareaElement.style.color = textColorCss
         textareaElement.style.fontFamily = fontFamilyCss
-        textareaElement.style.fontSize = "${fontSizePx}px"
+        textareaElement.style.fontSize = "${fontSizePx.coerceAtLeast(16)}px"
         textareaElement.style.padding = "${paddingPx}px"
     }
 
@@ -287,6 +334,9 @@ fun HtmlTextArea(
         overlay?.appendChild(textareaElement)
         textareaElement.value = value
 
+        val reposition = {
+            applyElementBoundsAndClip(textareaElement, lastCoords, latestClipBounds)
+        }
         val onCompStart: (Event) -> Unit = { isComposing = true }
         val onCompEnd: (Event) -> Unit = {
             isComposing = false
@@ -295,19 +345,22 @@ fun HtmlTextArea(
         val onInput: (Event) -> Unit = {
             latestOnValueChange(textareaElement.value)
         }
-        val onResize: (Event) -> Unit = {
-            applyElementBoundsAndClip(textareaElement, lastCoords, latestClipBounds)
-        }
+        val onResize: (Event) -> Unit = { reposition() }
+        val onFocus: (Event) -> Unit = { reposition() }
 
         textareaElement.addEventListener("compositionstart", onCompStart)
         textareaElement.addEventListener("compositionend", onCompEnd)
         textareaElement.addEventListener("input", onInput)
+        textareaElement.addEventListener("focus", onFocus)
         window.addEventListener("resize", onResize)
+        val vvListenerId = jsAddVisualViewportListener(reposition)
 
         onDispose {
+            jsRemoveVisualViewportListener(vvListenerId)
             textareaElement.removeEventListener("compositionstart", onCompStart)
             textareaElement.removeEventListener("compositionend", onCompEnd)
             textareaElement.removeEventListener("input", onInput)
+            textareaElement.removeEventListener("focus", onFocus)
             window.removeEventListener("resize", onResize)
             textareaElement.parentNode?.removeChild(textareaElement)
         }

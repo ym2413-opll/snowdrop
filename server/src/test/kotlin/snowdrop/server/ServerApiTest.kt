@@ -1,5 +1,6 @@
 package snowdrop.server
 
+import io.ktor.client.*
 import io.ktor.client.call.*
 import io.ktor.client.plugins.contentnegotiation.*
 import io.ktor.client.request.*
@@ -164,6 +165,11 @@ class ServerApiTest {
         }.body()
         assertEquals(BgmConfig.BA_BGM_VIDEO_ID, jiseopLogin.user.bgmVideoId)
         assertTrue(jiseopLogin.user.mustChangePassword)
+        client.post("/api/auth/change-password") {
+            header(HttpHeaders.Authorization, "Bearer ${jiseopLogin.token}")
+            contentType(ContentType.Application.Json)
+            setBody(ChangePasswordRequest(currentPassword = jiseop.password, newPassword = "JiseopCustom!2026"))
+        }
 
         val boraLogin: LoginResponse = client.post("/api/auth/login") {
             contentType(ContentType.Application.Json)
@@ -195,10 +201,7 @@ class ServerApiTest {
         assertFalse(boraRelogin.user.mustChangePassword)
 
         // 7. Rolling paper creation, access rules, writing lock, admin delete, timezone shift
-        val jihoonLogin: LoginResponse = client.post("/api/auth/login") {
-            contentType(ContentType.Application.Json)
-            setBody(LoginRequest(jihoon.loginId, jihoon.password))
-        }.body()
+        val jihoonToken = loginAndChangePassword(client, jihoon.loginId, jihoon.password, "JihoonCustom!2026")
 
         val boraNote: NoteDto = client.post("/api/recipients/${recipient.id}/notes") {
             header(HttpHeaders.Authorization, "Bearer ${boraRelogin.token}")
@@ -216,7 +219,7 @@ class ServerApiTest {
         assertNull(boraNote.authorDisplayName)
 
         val jihoonNote: NoteDto = client.post("/api/recipients/${recipient.id}/notes") {
-            header(HttpHeaders.Authorization, "Bearer ${jihoonLogin.token}")
+            header(HttpHeaders.Authorization, "Bearer $jihoonToken")
             contentType(ContentType.Application.Json)
             setBody(
                 CreateOrUpdateNoteRequest(
@@ -388,5 +391,456 @@ class ServerApiTest {
         assertEquals(BgmConfig.DEFAULT_BGM_VIDEO_ID, boraLogin.user.bgmVideoId)
 
         db.close()
+    }
+
+    @Test
+    fun `replies work for anonymous notes until Jan 1 midnight and unlock afterwards`() = testApplication {
+        // Start before Dec 25 09:00 KST (2026-12-24 23:30 UTC == 2026-12-25 08:30 KST)
+        val clock = MutableClock(Instant.parse("2026-12-24T23:30:00Z"))
+        val db = Database("jdbc:sqlite::memory:")
+        val baFile = listOf(File(".people/ba.txt"), File("../.people/ba.txt")).first { it.isFile }
+        val service = SnowdropService(
+            db = db,
+            timeService = ServerTimeService(clock),
+            bgmConfig = BgmConfig.fromFile(baFile),
+        )
+        val adminCreds = service.ensureInitialAdmin(
+            configuredLoginId = null,
+            configuredPassword = null,
+            credentialOutputFile = null,
+        )!!
+
+        application {
+            configureSnowdropModule(service)
+        }
+
+        val client = createClient {
+            install(ContentNegotiation) {
+                json(Json { ignoreUnknownKeys = true })
+            }
+        }
+
+        val adminToken = client.post("/api/auth/login") {
+            contentType(ContentType.Application.Json)
+            setBody(LoginRequest(adminCreds.loginId, adminCreds.password))
+        }.body<LoginResponse>().token
+
+        val createdUsers = client.post("/api/admin/users/bulk") {
+            header(HttpHeaders.Authorization, "Bearer $adminToken")
+            contentType(ContentType.Application.Json)
+            setBody(BulkCreateUsersRequest(rawLinesText = "지섭\n보라\n지훈\n", isAdmin = false, addAsRecipient = true))
+        }.body<BulkCreateUsersResponse>().created
+
+        val jiseop = createdUsers[0]
+        val bora = createdUsers[1]
+        val jihoon = createdUsers[2]
+
+        val jiseopToken = loginAndChangePassword(client, jiseop.loginId, jiseop.password, "JiseopCustom!2026")
+        val boraToken = loginAndChangePassword(client, bora.loginId, bora.password, "BoraCustom!2026")
+        val jihoonToken = loginAndChangePassword(client, jihoon.loginId, jihoon.password, "JihoonCustom!2026")
+
+        val jiseopRecipient = client.get("/api/recipients") {
+            header(HttpHeaders.Authorization, "Bearer $jiseopToken")
+        }.body<List<RecipientDto>>().first { it.userId == jiseop.userId }
+
+        val anonNote = client.post("/api/recipients/${jiseopRecipient.id}/notes") {
+            header(HttpHeaders.Authorization, "Bearer $boraToken")
+            contentType(ContentType.Application.Json)
+            setBody(
+                CreateOrUpdateNoteRequest(
+                    content = "익명 응원 편지!",
+                    isAnonymous = true,
+                    paperDesign = PaperDesign.WARM_CREAM,
+                    font = HandwritingFont.GOM_SIN,
+                ),
+            )
+        }.body<NoteDto>()
+
+        // Before Dec 25 09:00 KST, replies are rejected
+        val preUnlockReplyRes = client.put("/api/notes/${anonNote.id}/reply") {
+            header(HttpHeaders.Authorization, "Bearer $jiseopToken")
+            contentType(ContentType.Application.Json)
+            setBody(UpsertReplyRequest("고마워요!", PaperDesign.SNOWY_NIGHT, HandwritingFont.GOM_SIN))
+        }
+        assertEquals(HttpStatusCode.Forbidden, preUnlockReplyRes.status)
+
+        // Advance to Dec 25 09:00 KST (2026-12-25 00:00 UTC)
+        clock.current = Instant.parse("2026-12-25T00:00:00Z")
+        val statusDec25 = client.get("/api/status").body<ServerStatusDto>()
+        assertTrue(statusDec25.isUnlocked)
+        assertFalse(statusDec25.isReplyUnlocked)
+
+        // Non-recipient cannot reply
+        val nonRecipientRes = client.put("/api/notes/${anonNote.id}/reply") {
+            header(HttpHeaders.Authorization, "Bearer $jihoonToken")
+            contentType(ContentType.Application.Json)
+            setBody(UpsertReplyRequest("남의 편지에 답장", PaperDesign.SNOWY_NIGHT, HandwritingFont.GOM_SIN))
+        }
+        assertEquals(HttpStatusCode.Forbidden, nonRecipientRes.status)
+
+        // Writing lock blocks replies (423 Locked)
+        client.put("/api/admin/settings/writing-lock") {
+            header(HttpHeaders.Authorization, "Bearer $adminToken")
+            contentType(ContentType.Application.Json)
+            setBody(UpdateWritingLockRequest(locked = true))
+        }
+        val lockedReplyRes = client.put("/api/notes/${anonNote.id}/reply") {
+            header(HttpHeaders.Authorization, "Bearer $jiseopToken")
+            contentType(ContentType.Application.Json)
+            setBody(UpsertReplyRequest("잠김 테스트", PaperDesign.SNOWY_NIGHT, HandwritingFont.GOM_SIN))
+        }
+        assertEquals(HttpStatusCode.Locked, lockedReplyRes.status)
+        client.put("/api/admin/settings/writing-lock") {
+            header(HttpHeaders.Authorization, "Bearer $adminToken")
+            contentType(ContentType.Application.Json)
+            setBody(UpdateWritingLockRequest(locked = false))
+        }
+
+        // Recipient creates, updates, deletes, and re-creates a reply to the anonymous note
+        val createdReply = client.put("/api/notes/${anonNote.id}/reply") {
+            header(HttpHeaders.Authorization, "Bearer $jiseopToken")
+            contentType(ContentType.Application.Json)
+            setBody(UpsertReplyRequest("누군가님 고마워요!", PaperDesign.PINE_GREEN, HandwritingFont.DA_HAENG))
+        }.body<ReplyDto>()
+        assertEquals(anonNote.id, createdReply.noteId)
+        assertEquals("지섭", createdReply.authorDisplayName)
+        assertTrue(createdReply.isMine)
+
+        val delRes = client.delete("/api/notes/${anonNote.id}/reply") {
+            header(HttpHeaders.Authorization, "Bearer $jiseopToken")
+        }
+        assertEquals(HttpStatusCode.NoContent, delRes.status)
+
+        val finalReply = client.put("/api/notes/${anonNote.id}/reply") {
+            header(HttpHeaders.Authorization, "Bearer $jiseopToken")
+            contentType(ContentType.Application.Json)
+            setBody(UpsertReplyRequest("새해 복 많이 받으세요!", PaperDesign.STARLIGHT_GOLD, HandwritingFont.YE_BBEUN_MIN_GYEONG))
+        }.body<ReplyDto>()
+        assertEquals("새해 복 많이 받으세요!", finalReply.content)
+
+        // Before Jan 1 midnight: recipient sees own reply, original anonymous author & third parties see null
+        val jiseopNotesBefore = client.get("/api/recipients/${jiseopRecipient.id}/notes") {
+            header(HttpHeaders.Authorization, "Bearer $jiseopToken")
+        }.body<List<NoteDto>>()
+        assertEquals("새해 복 많이 받으세요!", jiseopNotesBefore.single().reply?.content)
+
+        val boraMineBefore = client.get("/api/notes/mine") {
+            header(HttpHeaders.Authorization, "Bearer $boraToken")
+        }.body<List<NoteDto>>()
+        assertNull(boraMineBefore.single().reply)
+
+        val jihoonViewBefore = client.get("/api/recipients/${jiseopRecipient.id}/notes") {
+            header(HttpHeaders.Authorization, "Bearer $jihoonToken")
+        }.body<List<NoteDto>>()
+        assertNull(jihoonViewBefore.single().reply)
+
+        // 1 second before Jan 1 00:00 KST (2026-12-31 14:59:59 UTC): still masked & still writable
+        clock.current = Instant.parse("2026-12-31T14:59:59Z")
+        assertFalse(client.get("/api/status").body<ServerStatusDto>().isReplyUnlocked)
+
+        // Advance to Jan 1 00:00:00 KST (2026-12-31 15:00:00 UTC)
+        clock.current = Instant.parse("2026-12-31T15:00:00Z")
+        assertTrue(client.get("/api/status").body<ServerStatusDto>().isReplyUnlocked)
+
+        // Writing/deleting replies is now forbidden (403)
+        val postNewYearWrite = client.put("/api/notes/${anonNote.id}/reply") {
+            header(HttpHeaders.Authorization, "Bearer $jiseopToken")
+            contentType(ContentType.Application.Json)
+            setBody(UpsertReplyRequest("수정 시도", PaperDesign.SNOWY_NIGHT, HandwritingFont.GOM_SIN))
+        }
+        assertEquals(HttpStatusCode.Forbidden, postNewYearWrite.status)
+
+        val postNewYearDelete = client.delete("/api/notes/${anonNote.id}/reply") {
+            header(HttpHeaders.Authorization, "Bearer $jiseopToken")
+        }
+        assertEquals(HttpStatusCode.Forbidden, postNewYearDelete.status)
+
+        // Original anonymous author now sees the reply in /api/notes/mine & /api/recipients/{id}/notes,
+        // while the note's anonymity (isAnonymous = true, authorDisplayName = null) remains protected
+        val boraMineAfter = client.get("/api/notes/mine") {
+            header(HttpHeaders.Authorization, "Bearer $boraToken")
+        }.body<List<NoteDto>>()
+        assertTrue(boraMineAfter.single().isAnonymous)
+        assertNull(boraMineAfter.single().authorDisplayName)
+        assertEquals("새해 복 많이 받으세요!", boraMineAfter.single().reply?.content)
+        assertEquals("지섭", boraMineAfter.single().reply?.authorDisplayName)
+        assertFalse(boraMineAfter.single().reply!!.isMine)
+
+        val jihoonViewAfter = client.get("/api/recipients/${jiseopRecipient.id}/notes") {
+            header(HttpHeaders.Authorization, "Bearer $jihoonToken")
+        }.body<List<NoteDto>>()
+        assertNull(jihoonViewAfter.single().authorDisplayName)
+        assertEquals("새해 복 많이 받으세요!", jihoonViewAfter.single().reply?.content)
+
+        db.close()
+    }
+
+    @Test
+    fun `admin password reset revokes sessions, clears rate limit, and forces password change for normal users`() = testApplication {
+        val db = Database("jdbc:sqlite::memory:")
+        val baFile = listOf(File(".people/ba.txt"), File("../.people/ba.txt")).first { it.isFile }
+        val service = SnowdropService(
+            db = db,
+            timeService = ServerTimeService(MutableClock(Instant.parse("2026-12-24T23:30:00Z"))),
+            bgmConfig = BgmConfig.fromFile(baFile),
+            rateLimiter = LoginRateLimiter(
+                maxIpAttemptsPerMinute = 50,
+                maxLoginIdFailuresPerWindow = 4,
+            ),
+        )
+        val adminCreds = service.ensureInitialAdmin(
+            configuredLoginId = null,
+            configuredPassword = null,
+            credentialOutputFile = null,
+        )!!
+
+        application {
+            configureSnowdropModule(service)
+        }
+
+        val client = createClient {
+            install(ContentNegotiation) {
+                json(Json { ignoreUnknownKeys = true })
+            }
+        }
+
+        val adminToken = client.post("/api/auth/login") {
+            contentType(ContentType.Application.Json)
+            setBody(LoginRequest(adminCreds.loginId, adminCreds.password))
+        }.body<LoginResponse>().token
+
+        val bora = client.post("/api/admin/users") {
+            header(HttpHeaders.Authorization, "Bearer $adminToken")
+            contentType(ContentType.Application.Json)
+            setBody(CreateUserRequest(displayName = "보라", isAdmin = false, addAsRecipient = true))
+        }.body<CreatedAccountCredentialDto>()
+
+        val boraLogin = client.post("/api/auth/login") {
+            contentType(ContentType.Application.Json)
+            setBody(LoginRequest(bora.loginId, bora.password))
+        }.body<LoginResponse>()
+
+        val customPassword = "BoraCustom!2026"
+        val afterChange = client.post("/api/auth/change-password") {
+            header(HttpHeaders.Authorization, "Bearer ${boraLogin.token}")
+            contentType(ContentType.Application.Json)
+            setBody(ChangePasswordRequest(currentPassword = bora.password, newPassword = customPassword))
+        }.body<UserInfoDto>()
+        assertFalse(afterChange.mustChangePassword)
+
+        // Non-admin cannot reset password
+        val forbiddenReset = client.post("/api/admin/users/${bora.userId}/reset-password") {
+            header(HttpHeaders.Authorization, "Bearer ${boraLogin.token}")
+        }
+        assertEquals(HttpStatusCode.Forbidden, forbiddenReset.status)
+
+        // Trigger login rate-limit lockout for Bora
+        repeat(4) {
+            val res = client.post("/api/auth/login") {
+                contentType(ContentType.Application.Json)
+                setBody(LoginRequest(bora.loginId, "wrong-$it"))
+            }
+            assertEquals(HttpStatusCode.Unauthorized, res.status)
+        }
+        val lockedOutRes = client.post("/api/auth/login") {
+            contentType(ContentType.Application.Json)
+            setBody(LoginRequest(bora.loginId, customPassword))
+        }
+        assertEquals(HttpStatusCode.TooManyRequests, lockedOutRes.status)
+
+        // Admin resets Bora's password
+        val resetCreds = client.post("/api/admin/users/${bora.userId}/reset-password") {
+            header(HttpHeaders.Authorization, "Bearer $adminToken")
+        }.body<CreatedAccountCredentialDto>()
+        assertEquals(bora.userId, resetCreds.userId)
+        assertEquals(bora.loginId, resetCreds.loginId)
+        assertNotEquals(customPassword, resetCreds.password)
+
+        // Existing session is revoked
+        val revokedMe = client.get("/api/auth/me") {
+            header(HttpHeaders.Authorization, "Bearer ${boraLogin.token}")
+        }
+        assertEquals(HttpStatusCode.Unauthorized, revokedMe.status)
+
+        // Old password no longer works
+        val oldPwLogin = client.post("/api/auth/login") {
+            contentType(ContentType.Application.Json)
+            setBody(LoginRequest(bora.loginId, customPassword))
+        }
+        assertEquals(HttpStatusCode.Unauthorized, oldPwLogin.status)
+
+        // New temporary password works immediately (rate limit cleared) & requires password change
+        val reloginAfterReset = client.post("/api/auth/login") {
+            contentType(ContentType.Application.Json)
+            setBody(LoginRequest(bora.loginId, resetCreds.password))
+        }.body<LoginResponse>()
+        assertTrue(reloginAfterReset.user.mustChangePassword)
+
+        // Admin resetting own password keeps current admin session valid and allows new password login
+        val adminReset = client.post("/api/admin/users/${adminCreds.userId}/reset-password") {
+            header(HttpHeaders.Authorization, "Bearer $adminToken")
+        }.body<CreatedAccountCredentialDto>()
+        val adminMe = client.get("/api/auth/me") {
+            header(HttpHeaders.Authorization, "Bearer $adminToken")
+        }
+        assertEquals(HttpStatusCode.OK, adminMe.status)
+
+        val adminNewLogin = client.post("/api/auth/login") {
+            contentType(ContentType.Application.Json)
+            setBody(LoginRequest(adminCreds.loginId, adminReset.password))
+        }
+        assertEquals(HttpStatusCode.OK, adminNewLogin.status)
+
+        db.close()
+    }
+
+    @Test
+    fun `security controls enforce password change, cache headers, HSTS, forwarded IP rate limits, origin check, and password length`() = testApplication {
+        val db = Database("jdbc:sqlite::memory:")
+        val baFile = listOf(File(".people/ba.txt"), File("../.people/ba.txt")).first { it.isFile }
+        val service = SnowdropService(
+            db = db,
+            timeService = ServerTimeService(MutableClock(Instant.parse("2026-12-24T23:30:00Z"))),
+            bgmConfig = BgmConfig.fromFile(baFile),
+            rateLimiter = LoginRateLimiter(
+                maxIpAttemptsPerMinute = 2,
+                maxLoginIdFailuresPerWindow = 50,
+            ),
+        )
+        val adminCreds = service.ensureInitialAdmin(
+            configuredLoginId = null,
+            configuredPassword = null,
+            credentialOutputFile = null,
+        )!!
+
+        application {
+            configureSnowdropModule(service, secureCookies = true)
+        }
+
+        val client = createClient {
+            install(ContentNegotiation) {
+                json(Json { ignoreUnknownKeys = true })
+            }
+        }
+
+        // 1. /api/* returns Cache-Control: no-store, Pragma: no-cache, and HSTS when secureCookies = true
+        val statusRes = client.get("/api/status")
+        assertEquals(HttpStatusCode.OK, statusRes.status)
+        assertEquals("no-store", statusRes.headers[HttpHeaders.CacheControl])
+        assertEquals("no-cache", statusRes.headers[HttpHeaders.Pragma])
+        assertTrue(statusRes.headers[HttpHeaders.StrictTransportSecurity].orEmpty().contains("max-age="))
+
+        // 2. Cross-origin Origin header on state-changing /api/* is rejected with 403
+        val crossOriginRes = client.post("/api/auth/login") {
+            header(HttpHeaders.Origin, "https://evil.example")
+            header(HttpHeaders.Host, "26xmas.kro.kr")
+            contentType(ContentType.Application.Json)
+            setBody(LoginRequest(adminCreds.loginId, adminCreds.password))
+        }
+        assertEquals(HttpStatusCode.Forbidden, crossOriginRes.status)
+
+        // Same-origin Origin header matching X-Forwarded-Host / Host succeeds
+        val adminLoginRes = client.post("/api/auth/login") {
+            header(HttpHeaders.Origin, "https://26xmas.kro.kr")
+            header("X-Forwarded-Host", "26xmas.kro.kr")
+            header("X-Forwarded-For", "198.51.100.10")
+            contentType(ContentType.Application.Json)
+            setBody(LoginRequest(adminCreds.loginId, adminCreds.password))
+        }
+        assertEquals(HttpStatusCode.OK, adminLoginRes.status)
+        val adminToken = adminLoginRes.body<LoginResponse>().token
+
+        // 3. Oversized password (>128 chars) is rejected immediately with 401
+        val oversizedPwRes = client.post("/api/auth/login") {
+            header("X-Forwarded-For", "198.51.100.11")
+            contentType(ContentType.Application.Json)
+            setBody(LoginRequest(adminCreds.loginId, "a".repeat(200)))
+        }
+        assertEquals(HttpStatusCode.Unauthorized, oversizedPwRes.status)
+
+        // 4. Loopback X-Forwarded-For isolates IP rate limits per real client IP (last hop, preventing spoofing)
+        repeat(2) {
+            val res = client.post("/api/auth/login") {
+                header("X-Forwarded-For", "spoof-$it, 203.0.113.5")
+                contentType(ContentType.Application.Json)
+                setBody(LoginRequest("unknown-id", "wrong"))
+            }
+            assertEquals(HttpStatusCode.Unauthorized, res.status)
+        }
+        val throttledClient = client.post("/api/auth/login") {
+            header("X-Forwarded-For", "spoof-new, 203.0.113.5")
+            contentType(ContentType.Application.Json)
+            setBody(LoginRequest("unknown-id", "wrong"))
+        }
+        assertEquals(HttpStatusCode.TooManyRequests, throttledClient.status)
+
+        // Different client IP is NOT blocked by 203.0.113.5's limit
+        val otherClientRes = client.post("/api/auth/login") {
+            header("X-Forwarded-For", "203.0.113.6")
+            contentType(ContentType.Application.Json)
+            setBody(LoginRequest(adminCreds.loginId, adminCreds.password))
+        }
+        assertEquals(HttpStatusCode.OK, otherClientRes.status)
+
+        // 5. Normal user with mustChangePassword == true is blocked (403) on /api/recipients until password changed
+        val userCreds = client.post("/api/admin/users") {
+            header(HttpHeaders.Authorization, "Bearer $adminToken")
+            contentType(ContentType.Application.Json)
+            setBody(CreateUserRequest(displayName = "보라", isAdmin = false, addAsRecipient = true))
+        }.body<CreatedAccountCredentialDto>()
+
+        val firstLogin = client.post("/api/auth/login") {
+            header("X-Forwarded-For", "203.0.113.7")
+            contentType(ContentType.Application.Json)
+            setBody(LoginRequest(userCreds.loginId, userCreds.password))
+        }.body<LoginResponse>()
+        assertTrue(firstLogin.user.mustChangePassword)
+
+        // /api/auth/me still works
+        assertEquals(
+            HttpStatusCode.OK,
+            client.get("/api/auth/me") { header(HttpHeaders.Authorization, "Bearer ${firstLogin.token}") }.status,
+        )
+
+        // Non-auth endpoint is blocked with 403 until password is changed
+        assertEquals(
+            HttpStatusCode.Forbidden,
+            client.get("/api/recipients") { header(HttpHeaders.Authorization, "Bearer ${firstLogin.token}") }.status,
+        )
+
+        // After changing password, /api/recipients succeeds (200)
+        assertEquals(
+            HttpStatusCode.OK,
+            client.post("/api/auth/change-password") {
+                header(HttpHeaders.Authorization, "Bearer ${firstLogin.token}")
+                contentType(ContentType.Application.Json)
+                setBody(ChangePasswordRequest(currentPassword = userCreds.password, newPassword = "NewUserPass!2026"))
+            }.status,
+        )
+        assertEquals(
+            HttpStatusCode.OK,
+            client.get("/api/recipients") { header(HttpHeaders.Authorization, "Bearer ${firstLogin.token}") }.status,
+        )
+
+        db.close()
+    }
+
+    private suspend fun loginAndChangePassword(
+        client: HttpClient,
+        loginId: String,
+        initialPassword: String,
+        newPassword: String,
+    ): String {
+        val loginRes = client.post("/api/auth/login") {
+            contentType(ContentType.Application.Json)
+            setBody(LoginRequest(loginId, initialPassword))
+        }.body<LoginResponse>()
+        val changeRes = client.post("/api/auth/change-password") {
+            header(HttpHeaders.Authorization, "Bearer ${loginRes.token}")
+            contentType(ContentType.Application.Json)
+            setBody(ChangePasswordRequest(currentPassword = initialPassword, newPassword = newPassword))
+        }
+        assertEquals(HttpStatusCode.OK, changeRes.status)
+        return loginRes.token
     }
 }

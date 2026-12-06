@@ -23,6 +23,7 @@ fun MyNotesModal(
     notes: List<NoteDto>,
     isLoading: Boolean,
     isUnlocked: Boolean,
+    isReplyUnlocked: Boolean,
     isWritingLocked: Boolean,
     onEditNote: (NoteDto) -> Unit,
     onClose: () -> Unit,
@@ -86,6 +87,7 @@ fun MyNotesModal(
                                     note = note,
                                     canEdit = !isUnlocked && !isWritingLocked,
                                     onEditClick = { onEditNote(note) },
+                                    isReplyUnlocked = isReplyUnlocked,
                                 )
                             }
                         }

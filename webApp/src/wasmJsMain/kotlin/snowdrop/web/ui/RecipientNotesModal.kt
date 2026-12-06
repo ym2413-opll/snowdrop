@@ -24,15 +24,20 @@ import snowdrop.shared.model.RecipientDto
 @Composable
 fun RecipientNotesModal(
     recipient: RecipientDto,
+    currentUserId: String,
     notes: List<NoteDto>,
     isLoading: Boolean,
     errorMessage: String?,
     isUnlocked: Boolean,
+    isReplyUnlocked: Boolean,
     isWritingLocked: Boolean,
     onWriteNew: () -> Unit,
     onEditNote: (NoteDto) -> Unit,
+    onReplyNote: (NoteDto) -> Unit,
     onClose: () -> Unit,
 ) {
+    val isRecipientOwner = recipient.userId == currentUserId
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -56,7 +61,7 @@ fun RecipientNotesModal(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = recipient.name,
+                    text = formatHonorific(recipient.name),
                     color = Color(0xFFF5F9FF),
                     fontSize = 21.sp,
                     fontWeight = FontWeight.Bold,
@@ -98,6 +103,9 @@ fun RecipientNotesModal(
                                     note = note,
                                     canEdit = note.isMine && !isUnlocked && !isWritingLocked,
                                     onEditClick = { onEditNote(note) },
+                                    isReplyUnlocked = isReplyUnlocked,
+                                    canReply = isRecipientOwner && isUnlocked && !isReplyUnlocked && !isWritingLocked,
+                                    onReplyClick = { onReplyNote(note) },
                                 )
                             }
                         }

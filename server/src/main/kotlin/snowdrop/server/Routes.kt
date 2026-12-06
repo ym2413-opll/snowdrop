@@ -12,6 +12,7 @@ import io.ktor.server.response.*
 import io.ktor.server.routing.*
 import kotlinx.serialization.json.Json
 import snowdrop.shared.model.*
+import java.net.URI
 
 private const val SESSION_COOKIE_NAME = "snowdrop_session"
 
@@ -60,7 +61,23 @@ fun Application.configureSnowdropModule(
         call.response.headers.append("Referrer-Policy", "no-referrer")
         call.response.headers.append("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
         call.response.headers.append("Content-Security-Policy", CSP_POLICY)
-        if (call.request.path().startsWith("/fonts/")) {
+        if (secureCookies) {
+            call.response.headers.append("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+        }
+        val path = call.request.path()
+        if (path.startsWith("/api/")) {
+            call.response.headers.append("Cache-Control", "no-store")
+            call.response.headers.append("Pragma", "no-cache")
+            val method = call.request.httpMethod
+            if (method == HttpMethod.Post || method == HttpMethod.Put || method == HttpMethod.Delete || method == HttpMethod.Patch) {
+                val origin = call.request.headers[HttpHeaders.Origin]
+                if (origin != null && !isAllowedOrigin(call, origin)) {
+                    call.respond(HttpStatusCode.Forbidden, ApiErrorDto("허용되지 않은 요청 출처예요."))
+                    finish()
+                    return@intercept
+                }
+            }
+        } else if (path.startsWith("/fonts/")) {
             call.response.headers.append("Cache-Control", "public, max-age=31536000, immutable")
         }
     }
@@ -78,7 +95,7 @@ fun Application.configureSnowdropModule(
 
             post("/auth/login") {
                 val req = call.receive<LoginRequest>()
-                val clientIp = call.request.local.remoteAddress
+                val clientIp = resolveClientIp(call)
                 val loginResponse = service.login(req, clientIp)
                 call.response.cookies.append(
                     Cookie(
@@ -112,12 +129,12 @@ fun Application.configureSnowdropModule(
             }
 
             get("/auth/me") {
-                val auth = service.authenticate(extractSessionToken(call))
+                val auth = service.authenticate(extractSessionToken(call), requirePasswordChanged = false)
                 call.respond(auth.user)
             }
 
             post("/auth/change-password") {
-                val auth = service.authenticate(extractSessionToken(call))
+                val auth = service.authenticate(extractSessionToken(call), requirePasswordChanged = false)
                 val req = call.receive<ChangePasswordRequest>()
                 call.respond(service.changePassword(auth.user, auth.token, req))
             }
@@ -155,6 +172,22 @@ fun Application.configureSnowdropModule(
                 call.respond(service.updateNote(noteId, auth.user, req))
             }
 
+            put("/notes/{id}/reply") {
+                val auth = service.authenticate(extractSessionToken(call))
+                val noteId = call.parameters["id"]
+                    ?: throw ApiException(HttpStatusCode.BadRequest, "편지 ID가 빠져 있어요.")
+                val req = call.receive<UpsertReplyRequest>()
+                call.respond(service.upsertReply(noteId, auth.user, req))
+            }
+
+            delete("/notes/{id}/reply") {
+                val auth = service.authenticate(extractSessionToken(call))
+                val noteId = call.parameters["id"]
+                    ?: throw ApiException(HttpStatusCode.BadRequest, "편지 ID가 빠져 있어요.")
+                service.deleteReply(noteId, auth.user)
+                call.respond(HttpStatusCode.NoContent)
+            }
+
             route("/admin") {
                 post("/recipients") {
                     val auth = service.authenticate(extractSessionToken(call))
@@ -185,6 +218,13 @@ fun Application.configureSnowdropModule(
                     val auth = service.authenticate(extractSessionToken(call))
                     val req = call.receive<BulkCreateUsersRequest>()
                     call.respond(HttpStatusCode.Created, service.bulkCreateUsersAdmin(auth.user, req))
+                }
+
+                post("/users/{id}/reset-password") {
+                    val auth = service.authenticate(extractSessionToken(call))
+                    val id = call.parameters["id"]
+                        ?: throw ApiException(HttpStatusCode.BadRequest, "계정 ID가 빠져 있어요.")
+                    call.respond(service.resetUserPasswordAdmin(auth.user, auth.token, id))
                 }
 
                 get("/notes") {
@@ -223,4 +263,50 @@ private fun extractSessionToken(call: ApplicationCall): String? {
     val header = call.request.headers[HttpHeaders.Authorization] ?: return null
     if (!header.startsWith("Bearer ", ignoreCase = true)) return null
     return header.substring(7).trim()
+}
+
+private fun isLoopbackAddress(address: String): Boolean {
+    val clean = address.trim().lowercase()
+    return clean == "127.0.0.1" || clean == "::1" || clean == "0:0:0:0:0:0:0:1" || clean == "localhost"
+}
+
+private fun resolveClientIp(call: ApplicationCall): String {
+    val remote = call.request.local.remoteAddress.trim()
+    if (isLoopbackAddress(remote)) {
+        val xff = call.request.headers["X-Forwarded-For"]
+        val lastHop = xff?.split(",")
+            ?.map { it.trim() }
+            ?.lastOrNull { it.isNotEmpty() }
+        if (lastHop != null) return lastHop
+    }
+    return remote.ifEmpty { "unknown" }
+}
+
+private fun isAllowedOrigin(call: ApplicationCall, originHeader: String): Boolean {
+    val originUri = runCatching { URI.create(originHeader.trim()) }.getOrNull() ?: return false
+    val scheme = originUri.scheme?.lowercase() ?: return false
+    if (scheme != "http" && scheme != "https") return false
+    val originHost = originUri.host ?: return false
+
+    val remote = call.request.local.remoteAddress.trim()
+    val rawHostHeader = if (isLoopbackAddress(remote)) {
+        call.request.headers["X-Forwarded-Host"]
+            ?.substringBefore(",")
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: call.request.headers[HttpHeaders.Host]
+    } else {
+        call.request.headers[HttpHeaders.Host]
+    } ?: return false
+
+    val expectedUri = runCatching { URI.create("http://${rawHostHeader.trim()}") }.getOrNull() ?: return false
+    val expectedHost = expectedUri.host ?: return false
+    if (!originHost.equals(expectedHost, ignoreCase = true)) return false
+
+    val expectedPort = expectedUri.port
+    if (expectedPort != -1) {
+        val originEffectivePort = if (originUri.port != -1) originUri.port else if (scheme == "https") 443 else 80
+        return originEffectivePort == expectedPort
+    }
+    return originUri.port == -1 || originUri.port == 80 || originUri.port == 443
 }

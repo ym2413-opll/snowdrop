@@ -2,7 +2,7 @@
 <html lang="ko">
 <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content" />
     <title>ローリングペーパー</title>
     <style>
         @font-face {
@@ -56,25 +56,35 @@
         }
 
         html, body {
+            position: fixed;
+            inset: 0;
             margin: 0;
             padding: 0;
             width: 100%;
             height: 100%;
             overflow: hidden;
+            overscroll-behavior: none;
+            -webkit-text-size-adjust: 100%;
             background: #060B1A;
             font-family: 'PretendardJP', sans-serif;
         }
 
         #compose-root {
             position: fixed;
-            inset: 0;
+            top: 0;
+            left: 0;
             width: 100%;
             height: 100%;
+            overflow: hidden;
         }
 
         #dom-overlay {
             position: fixed;
-            inset: 0;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
             pointer-events: none;
             z-index: 20;
         }
@@ -90,7 +100,7 @@
         }
 
         .snowdrop-input {
-            position: fixed;
+            position: absolute;
             pointer-events: auto;
             box-sizing: border-box;
             background: transparent;
@@ -99,6 +109,9 @@
             resize: none;
             margin: 0;
             line-height: 1.5;
+            -webkit-appearance: none;
+            appearance: none;
+            border-radius: 0;
         }
 
         .snowdrop-textarea-bold {
@@ -147,6 +160,7 @@
     <div id="dom-overlay"></div>
     <div id="bgm-player" aria-hidden="true"></div>
     <script src="bgm.js"></script>
+    <script src="viewport.js"></script>
     <script src="composeApp.js"></script>
 </body>
 </html>

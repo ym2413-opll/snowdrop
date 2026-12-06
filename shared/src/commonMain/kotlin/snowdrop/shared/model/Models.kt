@@ -102,8 +102,10 @@ data class ServerStatusDto(
     val settingsId: String,
     val serverEpochMillis: Long,
     val unlockEpochMillis: Long,
+    val replyUnlockEpochMillis: Long = 0L,
     val offsetMinutes: Int,
     val isUnlocked: Boolean,
+    val isReplyUnlocked: Boolean = false,
     val isWritingLocked: Boolean,
     val defaultBgmVideoId: String = "IPCu6Yxk1NM",
 )
@@ -149,6 +151,19 @@ data class RecipientDto(
 )
 
 @Serializable
+data class ReplyDto(
+    val id: String,
+    val noteId: String,
+    val authorDisplayName: String,
+    val isMine: Boolean,
+    val content: String,
+    val paperDesign: PaperDesign,
+    val font: HandwritingFont,
+    val createdAtMillis: Long,
+    val updatedAtMillis: Long,
+)
+
+@Serializable
 data class NoteDto(
     val id: String,
     val recipientId: String,
@@ -161,12 +176,20 @@ data class NoteDto(
     val font: HandwritingFont,
     val createdAtMillis: Long,
     val updatedAtMillis: Long,
+    val reply: ReplyDto? = null,
 )
 
 @Serializable
 data class CreateOrUpdateNoteRequest(
     val content: String,
     val isAnonymous: Boolean,
+    val paperDesign: PaperDesign,
+    val font: HandwritingFont,
+)
+
+@Serializable
+data class UpsertReplyRequest(
+    val content: String,
     val paperDesign: PaperDesign,
     val font: HandwritingFont,
 )

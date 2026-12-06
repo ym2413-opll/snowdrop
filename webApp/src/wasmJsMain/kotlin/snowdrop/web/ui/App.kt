@@ -43,6 +43,10 @@ private sealed interface ActiveModal {
         val returnToRecipient: RecipientDto?,
         val returnToMyNotes: Boolean,
     ) : ActiveModal
+    data class ReplyEditor(
+        val note: NoteDto,
+        val returnToRecipient: RecipientDto,
+    ) : ActiveModal
     data object MyNotes : ActiveModal
     data object Admin : ActiveModal
     data class ChangePassword(val isFirstLoginPrompt: Boolean) : ActiveModal
@@ -140,9 +144,10 @@ fun App() {
             val user = meJob.await()
             if (user != null) {
                 currentUser = user
-                runCatching { ApiClient.listRecipients() }.onSuccess { recipients = it }
                 if (!user.isAdmin && user.mustChangePassword) {
                     activeModal = ActiveModal.ChangePassword(isFirstLoginPrompt = true)
+                } else {
+                    runCatching { ApiClient.listRecipients() }.onSuccess { recipients = it }
                 }
             }
         }
@@ -170,8 +175,10 @@ fun App() {
                 displayServerMillis = nowServer
                 val crossedUnlock = !(serverStatus?.isUnlocked ?: true) &&
                     nowServer >= (serverStatus?.unlockEpochMillis ?: Long.MAX_VALUE)
+                val crossedReplyUnlock = !(serverStatus?.isReplyUnlocked ?: true) &&
+                    nowServer >= (serverStatus?.replyUnlockEpochMillis ?: Long.MAX_VALUE)
                 secondsSinceSync++
-                if (secondsSinceSync >= 20 || crossedUnlock) {
+                if (secondsSinceSync >= 20 || crossedUnlock || crossedReplyUnlock) {
                     secondsSinceSync = 0
                     runCatching { ApiClient.getStatus() }.onSuccess(::applyStatus)
                 }
@@ -181,14 +188,19 @@ fun App() {
 
     val status = serverStatus
     val effectiveUnlocked = status != null && (status.isUnlocked || displayServerMillis >= status.unlockEpochMillis)
+    val effectiveReplyUnlocked = status != null &&
+        (status.isReplyUnlocked || displayServerMillis >= status.replyUnlockEpochMillis)
 
-    // Auto-refresh open recipient modal and recipient counts when Christmas unlock happens
-    LaunchedEffect(effectiveUnlocked) {
-        if (effectiveUnlocked && currentUser != null) {
+    // Auto-refresh open modal and recipient counts when Christmas or Jan 1 reply unlock happens
+    LaunchedEffect(effectiveUnlocked, effectiveReplyUnlocked) {
+        if ((effectiveUnlocked || effectiveReplyUnlocked) && currentUser != null) {
             refreshAuthenticatedData()
             val modal = activeModal
             if (modal is ActiveModal.RecipientNotes) {
                 runCatching { ApiClient.listNotesForRecipient(modal.recipient.id) }
+                    .onSuccess { modalNotes = it }
+            } else if (modal is ActiveModal.MyNotes) {
+                runCatching { ApiClient.listMyNotes() }
                     .onSuccess { modalNotes = it }
             }
         }
@@ -237,7 +249,7 @@ fun App() {
                 if (currentUser != null) {
                     val user = currentUser!!
                     Text(
-                        text = user.displayName,
+                        text = formatHonorific(user.displayName),
                         color = Color(0xFFF5F9FF),
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
@@ -401,10 +413,12 @@ fun App() {
                                 .onSuccess { res ->
                                     currentUser = res.user
                                     applyStatus(res.status)
-                                    recipients = ApiClient.listRecipients()
                                     if (!res.user.isAdmin && res.user.mustChangePassword) {
+                                        recipients = emptyList()
                                         modalError = null
                                         activeModal = ActiveModal.ChangePassword(isFirstLoginPrompt = true)
+                                    } else {
+                                        recipients = ApiClient.listRecipients()
                                     }
                                 }
                                 .onFailure { err ->
@@ -434,10 +448,12 @@ fun App() {
                 is ActiveModal.RecipientNotes -> {
                     RecipientNotesModal(
                         recipient = modal.recipient,
+                        currentUserId = currentUser?.id.orEmpty(),
                         notes = modalNotes,
                         isLoading = modalLoading,
                         errorMessage = modalError,
                         isUnlocked = effectiveUnlocked,
+                        isReplyUnlocked = effectiveReplyUnlocked,
                         isWritingLocked = status?.isWritingLocked == true,
                         onWriteNew = {
                             modalError = null
@@ -457,6 +473,13 @@ fun App() {
                                 editingNote = note,
                                 returnToRecipient = modal.recipient,
                                 returnToMyNotes = false,
+                            )
+                        },
+                        onReplyNote = { note ->
+                            modalError = null
+                            activeModal = ActiveModal.ReplyEditor(
+                                note = note,
+                                returnToRecipient = modal.recipient,
                             )
                         },
                         onClose = { activeModal = ActiveModal.None },
@@ -512,11 +535,64 @@ fun App() {
                     )
                 }
 
+                is ActiveModal.ReplyEditor -> {
+                    ReplyEditorModal(
+                        note = modal.note,
+                        currentUserName = currentUser?.displayName.orEmpty(),
+                        isSaving = modalLoading,
+                        errorMessage = modalError,
+                        onSave = { content, design, font ->
+                            scope.launch {
+                                modalLoading = true
+                                modalError = null
+                                val req = UpsertReplyRequest(
+                                    content = content,
+                                    paperDesign = design,
+                                    font = font,
+                                )
+                                runCatching { ApiClient.upsertReply(modal.note.id, req) }
+                                    .onSuccess {
+                                        openRecipientModal(modal.returnToRecipient)
+                                    }
+                                    .onFailure { err ->
+                                        modalError = err.message ?: "저장하지 못했어요."
+                                        modalLoading = false
+                                    }
+                            }
+                        },
+                        onDelete = if (modal.note.reply != null) {
+                            {
+                                scope.launch {
+                                    modalLoading = true
+                                    modalError = null
+                                    runCatching { ApiClient.deleteReply(modal.note.id) }
+                                        .onSuccess {
+                                            openRecipientModal(modal.returnToRecipient)
+                                        }
+                                        .onFailure { err ->
+                                            modalError = err.message ?: "삭제하지 못했어요."
+                                            modalLoading = false
+                                        }
+                                }
+                            }
+                        } else {
+                            null
+                        },
+                        onClose = {
+                            scope.launch {
+                                modalError = null
+                                openRecipientModal(modal.returnToRecipient)
+                            }
+                        },
+                    )
+                }
+
                 ActiveModal.MyNotes -> {
                     MyNotesModal(
                         notes = modalNotes,
                         isLoading = modalLoading,
                         isUnlocked = effectiveUnlocked,
+                        isReplyUnlocked = effectiveReplyUnlocked,
                         isWritingLocked = status?.isWritingLocked == true,
                         onEditNote = { note ->
                             modalError = null
@@ -561,6 +637,7 @@ fun App() {
                                     .onSuccess { updatedUser ->
                                         currentUser = updatedUser
                                         activeModal = ActiveModal.None
+                                        refreshAuthenticatedData()
                                     }
                                     .onFailure { err ->
                                         modalError = err.message ?: "변경하지 못했어요."
@@ -569,8 +646,18 @@ fun App() {
                             }
                         },
                         onClose = {
-                            modalError = null
-                            activeModal = ActiveModal.None
+                            if (modal.isFirstLoginPrompt) {
+                                scope.launch {
+                                    ApiClient.logout()
+                                    currentUser = null
+                                    recipients = emptyList()
+                                    modalError = null
+                                    activeModal = ActiveModal.None
+                                }
+                            } else {
+                                modalError = null
+                                activeModal = ActiveModal.None
+                            }
                         },
                     )
                 }

@@ -9,6 +9,7 @@ class ServerTimeService(
     private val clock: Clock = Clock.systemUTC(),
 ) {
     private val unlockLocalDateTime: LocalDateTime = LocalDateTime.of(2026, 12, 25, 9, 0, 0)
+    private val replyUnlockLocalDateTime: LocalDateTime = LocalDateTime.of(2027, 1, 1, 0, 0, 0)
 
     fun nowInstant(): Instant = clock.instant()
 
@@ -23,5 +24,16 @@ class ServerTimeService(
 
     fun isUnlocked(offsetMinutes: Int): Boolean {
         return !nowInstant().isBefore(unlockInstant(offsetMinutes))
+    }
+
+    fun replyUnlockInstant(offsetMinutes: Int): Instant {
+        val zoneOffset = ZoneOffset.ofTotalSeconds(offsetMinutes * 60)
+        return replyUnlockLocalDateTime.toInstant(zoneOffset)
+    }
+
+    fun replyUnlockEpochMillis(offsetMinutes: Int): Long = replyUnlockInstant(offsetMinutes).toEpochMilli()
+
+    fun isReplyUnlocked(offsetMinutes: Int): Boolean {
+        return !nowInstant().isBefore(replyUnlockInstant(offsetMinutes))
     }
 }

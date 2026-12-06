@@ -51,6 +51,8 @@ fun AdminModal(
     var users by remember { mutableStateOf<List<AdminUserSummaryDto>>(emptyList()) }
     var adminNotes by remember { mutableStateOf<List<AdminNoteDto>>(emptyList()) }
     var latestCreated by remember { mutableStateOf<List<CreatedAccountCredentialDto>>(emptyList()) }
+    var confirmResetUserId by remember { mutableStateOf<String?>(null) }
+    var latestResetCredential by remember { mutableStateOf<CreatedAccountCredentialDto?>(null) }
 
     var singleUserName by remember { mutableStateOf("") }
     var singleUserAdmin by remember { mutableStateOf(false) }
@@ -125,6 +127,7 @@ fun AdminModal(
                         onClick = {
                             activeTab = tab
                             feedback = null
+                            confirmResetUserId = null
                         },
                     )
                 }
@@ -136,6 +139,42 @@ fun AdminModal(
                     color = if (isError) Color(0xFFFFA8B0) else Color(0xFFA7F0C4),
                     fontSize = 13.sp,
                 )
+            }
+
+            val resetCred = latestResetCredential
+            if (resetCred != null && activeTab == AdminTab.USERS) {
+                val resetSummary = "${formatHonorific(resetCred.displayName)} | ID: ${resetCred.loginId} | 비밀번호: ${resetCred.password} | ${resetCred.userId}"
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color(0xFF1A352D))
+                        .border(1.dp, Color(0x6680D8A6), RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "${formatHonorific(resetCred.displayName)} — ID: ${resetCred.loginId} / 임시 비밀번호: ${resetCred.password}",
+                        color = Color(0xFFF3FFF7),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        TextButton(
+                            onClick = {
+                                copyToClipboard(resetSummary)
+                                showInfo("복사했어요.")
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        ) { Text("복사", color = Color(0xFFFFDF80), fontSize = 12.sp) }
+                        TextButton(
+                            onClick = { latestResetCredential = null },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        ) { Text("닫기", color = Color(0xFFCDE0F7), fontSize = 12.sp) }
+                    }
+                }
             }
 
             CompositionLocalProvider(LocalDomClipBounds provides tabViewportBounds) {
@@ -182,7 +221,7 @@ fun AdminModal(
                                                 modifier = Modifier.weight(1f),
                                                 verticalArrangement = Arrangement.spacedBy(2.dp),
                                             ) {
-                                                Text(rec.name, color = Color(0xFFF5F9FF), fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                                                Text(formatHonorific(rec.name), color = Color(0xFFF5F9FF), fontWeight = FontWeight.Bold, fontSize = 15.sp)
                                                 Text("${rec.id} · ${rec.noteCount}통", color = Color(0xFF9CB8D9), fontSize = 12.sp)
                                             }
                                             TextButton(
@@ -190,7 +229,7 @@ fun AdminModal(
                                                     scope.launch {
                                                         runCatching { ApiClient.deleteRecipient(rec.id) }
                                                             .onSuccess {
-                                                                showInfo("${rec.name}님을 제외했어요.")
+                                                                showInfo("${formatHonorific(rec.name)}을 제외했어요.")
                                                                 onDataChanged()
                                                             }
                                                             .onFailure { showErr(it.message ?: "제외하지 못했어요.") }
@@ -233,7 +272,7 @@ fun AdminModal(
                                                 verticalArrangement = Arrangement.spacedBy(2.dp),
                                             ) {
                                                 Text(
-                                                    text = "${user.displayName}${if (user.isAdmin) " (관리자)" else ""}",
+                                                    text = "${formatHonorific(user.displayName)}${if (user.isAdmin) " (관리자)" else ""}",
                                                     color = Color(0xFFF5F9FF),
                                                     fontSize = 14.sp,
                                                     fontWeight = FontWeight.Bold,
@@ -245,7 +284,7 @@ fun AdminModal(
                                                     scope.launch {
                                                         runCatching { ApiClient.createRecipient(user.id) }
                                                             .onSuccess {
-                                                                showInfo("${it.name}님을 받을 사람으로 추가했어요.")
+                                                                showInfo("${formatHonorific(it.name)}을 받을 사람으로 추가했어요.")
                                                                 onDataChanged()
                                                             }
                                                             .onFailure { showErr(it.message ?: "추가하지 못했어요.") }
@@ -286,7 +325,7 @@ fun AdminModal(
                                                             singleUserName = ""
                                                             latestCreated = listOf(created) + latestCreated
                                                             users = ApiClient.listUsers()
-                                                            showInfo("${created.displayName} 계정을 만들었어요.")
+                                                            showInfo("${formatHonorific(created.displayName)} 계정을 만들었어요.")
                                                             onDataChanged()
                                                         }
                                                         .onFailure { showErr(it.message ?: "만들지 못했어요.") }
@@ -447,7 +486,7 @@ fun AdminModal(
                                 if (latestCreated.isNotEmpty()) {
                                     item {
                                         val summaryText = latestCreated.joinToString("\n") {
-                                            "${it.displayName} | ID: ${it.loginId} | 비밀번호: ${it.password} | ${it.userId}"
+                                            "${formatHonorific(it.displayName)} | ID: ${it.loginId} | 비밀번호: ${it.password} | ${it.userId}"
                                         }
                                         Column(
                                             modifier = Modifier
@@ -478,7 +517,7 @@ fun AdminModal(
                                             }
                                             latestCreated.forEach { acc ->
                                                 Text(
-                                                    text = "• ${acc.displayName} — ID: ${acc.loginId} / 비밀번호: ${acc.password}",
+                                                    text = "• ${formatHonorific(acc.displayName)} — ID: ${acc.loginId} / 비밀번호: ${acc.password}",
                                                     color = Color(0xFFF3FFF7),
                                                     fontSize = 13.sp,
                                                 )
@@ -498,15 +537,60 @@ fun AdminModal(
                                             .background(Color(0xFF142748))
                                             .padding(horizontal = 12.dp, vertical = 8.dp),
                                         horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        Text(
-                                            text = "${u.displayName}${if (u.isAdmin) " (관리자)" else ""} · ${u.loginId}",
-                                            color = Color(0xFFF0F6FF),
-                                            fontSize = 13.sp,
+                                        Column(
                                             modifier = Modifier.weight(1f),
-                                        )
-                                        if (!isCompact) {
-                                            Text(u.id, color = Color(0xFF93B2D6), fontSize = 11.sp)
+                                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                                        ) {
+                                            Text(
+                                                text = "${formatHonorific(u.displayName)}${if (u.isAdmin) " (관리자)" else ""} · ${u.loginId}",
+                                                color = Color(0xFFF0F6FF),
+                                                fontSize = 13.sp,
+                                            )
+                                            if (!isCompact) {
+                                                Text(u.id, color = Color(0xFF93B2D6), fontSize = 11.sp)
+                                            }
+                                        }
+                                        if (confirmResetUserId == u.id) {
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Button(
+                                                    onClick = {
+                                                        scope.launch {
+                                                            runCatching { ApiClient.resetUserPasswordAdmin(u.id) }
+                                                                .onSuccess { res ->
+                                                                    confirmResetUserId = null
+                                                                    latestResetCredential = res
+                                                                    showInfo("${formatHonorific(res.displayName)}의 비밀번호를 초기화했어요.")
+                                                                }
+                                                                .onFailure {
+                                                                    confirmResetUserId = null
+                                                                    showErr(it.message ?: "초기화하지 못했어요.")
+                                                                }
+                                                        }
+                                                    },
+                                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFA94452)),
+                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                ) {
+                                                    Text("확인", fontSize = 12.sp)
+                                                }
+                                                TextButton(
+                                                    onClick = { confirmResetUserId = null },
+                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                                ) {
+                                                    Text("취소", color = Color(0xFFCDE0F7), fontSize = 12.sp)
+                                                }
+                                            }
+                                        } else {
+                                            TextButton(
+                                                onClick = { confirmResetUserId = u.id },
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                            ) {
+                                                Text("비밀번호 초기화", color = Color(0xFFFFDF80), fontSize = 12.sp)
+                                            }
                                         }
                                     }
                                 }
@@ -540,9 +624,13 @@ fun AdminModal(
                                                 modifier = Modifier.weight(1f),
                                                 verticalArrangement = Arrangement.spacedBy(3.dp),
                                             ) {
-                                                val authorLabel = if (n.isAnonymous) "익명" else (n.authorDisplayName ?: "알 수 없음")
+                                                val authorLabel = if (n.isAnonymous) {
+                                                    "익명"
+                                                } else {
+                                                    n.authorDisplayName?.let(::formatHonorific) ?: "알 수 없음"
+                                                }
                                                 Text(
-                                                    text = "${n.recipientName} ← $authorLabel",
+                                                    text = "${formatHonorific(n.recipientName)} ← $authorLabel",
                                                     color = Color(0xFFFFE58F),
                                                     fontSize = 13.sp,
                                                     fontWeight = FontWeight.Bold,

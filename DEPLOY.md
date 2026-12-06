@@ -100,9 +100,16 @@ sudo chown -R snowdrop:snowdrop /opt/snowdrop
 - HTTPS 사용(권장): `SNOWDROP_SECURE_COOKIE=true`
 - 도메인 없이 `http://<외부_IP>`만 사용: `SNOWDROP_SECURE_COOKIE=false`
 
-아래 명령으로 서비스 파일을 작성합니다 (관리자 ID와 비밀번호는 원하는 값으로 바꾸세요):
+아래 명령으로 관리자 계정 환경변수 파일(`/etc/snowdrop.env`, 권한 `600`)과 서비스 파일을 작성합니다 (관리자 ID와 비밀번호는 원하는 값으로 바꾸세요):
 
 ```bash
+sudo tee /etc/snowdrop.env > /dev/null <<'EOF'
+SNOWDROP_ADMIN_ID=원하는_관리자_ID
+SNOWDROP_ADMIN_PASSWORD=충분히_긴_비밀번호
+EOF
+sudo chmod 600 /etc/snowdrop.env
+sudo chown root:root /etc/snowdrop.env
+
 sudo tee /etc/systemd/system/snowdrop.service > /dev/null <<'EOF'
 [Unit]
 Description=Snowdrop Christmas Rolling Paper
@@ -117,8 +124,7 @@ Environment=SNOWDROP_PORT=8080
 Environment=SNOWDROP_DB_PATH=/opt/snowdrop/data/snowdrop.db
 Environment=SNOWDROP_BA_LIST_PATH=/opt/snowdrop/.people/ba.txt
 Environment=SNOWDROP_SECURE_COOKIE=true
-Environment=SNOWDROP_ADMIN_ID=원하는_관리자_ID
-Environment=SNOWDROP_ADMIN_PASSWORD=충분히_긴_비밀번호
+EnvironmentFile=-/etc/snowdrop.env
 ExecStart=/usr/bin/java -Xms256m -Xmx768m -jar /opt/snowdrop/server-all.jar
 Restart=on-failure
 RestartSec=5
@@ -128,7 +134,7 @@ WantedBy=multi-user.target
 EOF
 ```
 
-> **참고**: `SNOWDROP_ADMIN_ID`와 `SNOWDROP_ADMIN_PASSWORD` 두 줄을 빼고 실행하면 예측 불가한 최초 관리자 계정이 자동 생성되어 `/opt/snowdrop/data/initial-admin.txt`와 `journalctl` 로그에 출력됩니다. 확인 후 `initial-admin.txt`는 삭제하세요.
+> **참고**: `/etc/snowdrop.env`를 만들지 않고 실행하면 예측 불가한 최초 관리자 계정이 자동 생성되어 `/opt/snowdrop/data/initial-admin.txt`와 `journalctl` 로그에 출력됩니다. 확인 후 `initial-admin.txt`는 삭제하세요.
 
 ### ③ 서비스 시작 및 확인
 ```bash

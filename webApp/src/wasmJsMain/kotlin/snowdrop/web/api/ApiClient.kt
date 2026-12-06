@@ -134,6 +134,17 @@ object ApiClient {
         return json.decodeFromString(requestRaw("/api/notes/$encoded", "PUT", body))
     }
 
+    suspend fun upsertReply(noteId: String, req: UpsertReplyRequest): ReplyDto {
+        val encoded = jsEncodeURIComponent(noteId)
+        val body = json.encodeToString(req)
+        return json.decodeFromString(requestRaw("/api/notes/$encoded/reply", "PUT", body))
+    }
+
+    suspend fun deleteReply(noteId: String) {
+        val encoded = jsEncodeURIComponent(noteId)
+        requestRaw("/api/notes/$encoded/reply", "DELETE")
+    }
+
     // --- Admin ---
 
     suspend fun createRecipient(userId: String): RecipientDto {
@@ -166,6 +177,11 @@ object ApiClient {
     ): BulkCreateUsersResponse {
         val body = json.encodeToString(BulkCreateUsersRequest(rawLinesText, isAdmin, addAsRecipient))
         return json.decodeFromString(requestRaw("/api/admin/users/bulk", "POST", body))
+    }
+
+    suspend fun resetUserPasswordAdmin(userId: String): CreatedAccountCredentialDto {
+        val encoded = jsEncodeURIComponent(userId)
+        return json.decodeFromString(requestRaw("/api/admin/users/$encoded/reset-password", "POST"))
     }
 
     suspend fun listAllNotesAdmin(): List<AdminNoteDto> {

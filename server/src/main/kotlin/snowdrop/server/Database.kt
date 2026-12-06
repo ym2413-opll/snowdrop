@@ -162,6 +162,20 @@ class Database(private val jdbcUrl: String) {
                     )
                     """.trimIndent(),
                 )
+                st.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS replies (
+                        id TEXT PRIMARY KEY,
+                        note_id TEXT NOT NULL UNIQUE REFERENCES notes(id) ON DELETE CASCADE,
+                        author_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                        content TEXT NOT NULL,
+                        paper_design TEXT NOT NULL,
+                        font TEXT NOT NULL,
+                        created_at INTEGER NOT NULL,
+                        updated_at INTEGER NOT NULL
+                    )
+                    """.trimIndent(),
+                )
             }
 
             val hasSettings = conn.prepareStatement("SELECT 1 FROM server_settings WHERE singleton_key = 1").use { ps ->

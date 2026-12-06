@@ -390,7 +390,7 @@ private fun OrnamentTag(
                     .border(1.dp, Color(0xB3FFF5D6), CircleShape),
             )
             Text(
-                text = recipient.name,
+                text = formatHonorific(recipient.name),
                 color = Color(0xFFF6FAFF),
                 fontSize = if (isCompact) 12.sp else 13.sp,
                 fontWeight = FontWeight.Bold,
