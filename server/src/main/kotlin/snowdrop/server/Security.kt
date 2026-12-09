@@ -96,9 +96,15 @@ class LoginRateLimiter(
     private val ipWindowMillis: Long = 60_000L,
     private val maxLoginIdFailuresPerWindow: Int = 5,
     private val loginIdWindowMillis: Long = 300_000L,
+    private val maxPasswordChangeFailuresPerWindow: Int = 5,
+    private val passwordChangeWindowMillis: Long = 300_000L,
+    private val maxNoteCreatesPerMinute: Int = 20,
+    private val noteCreateWindowMillis: Long = 60_000L,
 ) {
     private val ipBuckets = ConcurrentHashMap<String, ArrayDeque<Long>>()
     private val loginIdFailures = ConcurrentHashMap<String, ArrayDeque<Long>>()
+    private val passwordChangeFailures = ConcurrentHashMap<String, ArrayDeque<Long>>()
+    private val noteCreateBuckets = ConcurrentHashMap<String, ArrayDeque<Long>>()
 
     fun checkAndRecordIpAttempt(clientIp: String, nowMillis: Long) {
         val key = clientIp.ifBlank { "unknown" }
@@ -144,6 +150,51 @@ class LoginRateLimiter(
 
     fun clearLoginIdFailures(loginId: String) {
         loginIdFailures.remove(loginId)
+    }
+
+    fun checkPasswordChangeAllowed(userId: String, nowMillis: Long) {
+        val deque = passwordChangeFailures[userId] ?: return
+        synchronized(deque) {
+            prune(deque, nowMillis - passwordChangeWindowMillis)
+            if (deque.size >= maxPasswordChangeFailuresPerWindow) {
+                throw ApiException(
+                    HttpStatusCode.TooManyRequests,
+                    "비밀번호 변경 시도가 너무 많아요. 잠시 뒤에 다시 시도해 주세요.",
+                )
+            }
+        }
+    }
+
+    fun recordPasswordChangeFailure(userId: String, nowMillis: Long) {
+        val deque = passwordChangeFailures.computeIfAbsent(userId) { ArrayDeque() }
+        synchronized(deque) {
+            prune(deque, nowMillis - passwordChangeWindowMillis)
+            deque.addLast(nowMillis)
+        }
+        if (passwordChangeFailures.size > 1000) {
+            pruneMap(passwordChangeFailures, nowMillis - passwordChangeWindowMillis)
+        }
+    }
+
+    fun clearPasswordChangeFailures(userId: String) {
+        passwordChangeFailures.remove(userId)
+    }
+
+    fun checkAndRecordNoteCreate(userId: String, nowMillis: Long) {
+        val deque = noteCreateBuckets.computeIfAbsent(userId) { ArrayDeque() }
+        synchronized(deque) {
+            prune(deque, nowMillis - noteCreateWindowMillis)
+            if (deque.size >= maxNoteCreatesPerMinute) {
+                throw ApiException(
+                    HttpStatusCode.TooManyRequests,
+                    "편지를 너무 빠르게 작성하고 있어요. 잠시 뒤에 다시 시도해 주세요.",
+                )
+            }
+            deque.addLast(nowMillis)
+        }
+        if (noteCreateBuckets.size > 1000) {
+            pruneMap(noteCreateBuckets, nowMillis - noteCreateWindowMillis)
+        }
     }
 
     private fun prune(deque: ArrayDeque<Long>, cutoff: Long) {

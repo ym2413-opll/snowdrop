@@ -13,5 +13,6 @@ data/
 *.db
 *.db-wal
 *.db-shm
+.people/
 
 !gradle/libs.versions.toml

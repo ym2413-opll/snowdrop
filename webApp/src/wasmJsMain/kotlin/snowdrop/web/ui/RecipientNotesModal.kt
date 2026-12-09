@@ -10,7 +10,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -18,8 +18,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
 import snowdrop.shared.model.NoteDto
 import snowdrop.shared.model.RecipientDto
+import snowdrop.web.export.PaperImageExporter
 
 @Composable
 fun RecipientNotesModal(
@@ -37,6 +39,9 @@ fun RecipientNotesModal(
     onClose: () -> Unit,
 ) {
     val isRecipientOwner = recipient.userId == currentUserId
+    val scope = rememberCoroutineScope()
+    var exportStatus by remember { mutableStateOf<String?>(null) }
+    var isExporting by remember { mutableStateOf(false) }
 
     Box(
         modifier = Modifier
@@ -66,9 +71,43 @@ fun RecipientNotesModal(
                     fontSize = 21.sp,
                     fontWeight = FontWeight.Bold,
                 )
-                TextButton(onClick = onClose) {
-                    Text("닫기", color = Color(0xFFCDE0F7), fontSize = 14.sp)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (isUnlocked && !isLoading && notes.isNotEmpty()) {
+                        TextButton(
+                            enabled = !isExporting,
+                            onClick = {
+                                scope.launch {
+                                    isExporting = true
+                                    exportStatus = "이미지 저장 중..."
+                                    runCatching {
+                                        PaperImageExporter.exportRecipientRollingPaper(
+                                            recipientName = recipient.name,
+                                            notes = notes,
+                                            includeReplies = isReplyUnlocked,
+                                        )
+                                    }.onSuccess { ok ->
+                                        exportStatus = if (ok) "이미지로 저장했어요." else "저장할 편지가 없어요."
+                                    }.onFailure {
+                                        exportStatus = "이미지로 저장하지 못했어요."
+                                    }
+                                    isExporting = false
+                                }
+                            },
+                        ) {
+                            Text("전체 이미지 저장", color = Color(0xFFFFDF80), fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    TextButton(onClick = onClose) {
+                        Text("닫기", color = Color(0xFFCDE0F7), fontSize = 14.sp)
+                    }
                 }
+            }
+
+            if (!exportStatus.isNullOrBlank()) {
+                Text(exportStatus!!, color = Color(0xFFA7E3FF), fontSize = 12.sp)
             }
 
             if (!errorMessage.isNullOrBlank()) {
@@ -99,6 +138,7 @@ fun RecipientNotesModal(
                             modifier = Modifier.fillMaxSize(),
                         ) {
                             items(notes, key = { it.id }) { note ->
+                                val reply = note.reply
                                 PaperCard(
                                     note = note,
                                     canEdit = note.isMine && !isUnlocked && !isWritingLocked,
@@ -106,6 +146,44 @@ fun RecipientNotesModal(
                                     isReplyUnlocked = isReplyUnlocked,
                                     canReply = isRecipientOwner && isUnlocked && !isReplyUnlocked && !isWritingLocked,
                                     onReplyClick = { onReplyNote(note) },
+                                    canSaveNoteImage = isUnlocked && !isExporting,
+                                    onSaveNoteImage = if (isUnlocked) {
+                                        {
+                                            scope.launch {
+                                                isExporting = true
+                                                exportStatus = "이미지 저장 중..."
+                                                runCatching { PaperImageExporter.exportSingleNote(note) }
+                                                    .onSuccess { ok ->
+                                                        exportStatus = if (ok) "이미지로 저장했어요." else "저장하지 못했어요."
+                                                    }
+                                                    .onFailure {
+                                                        exportStatus = "이미지로 저장하지 못했어요."
+                                                    }
+                                                isExporting = false
+                                            }
+                                        }
+                                    } else {
+                                        null
+                                    },
+                                    canSaveReplyImage = isReplyUnlocked && !isExporting,
+                                    onSaveReplyImage = if (isReplyUnlocked && reply != null) {
+                                        {
+                                            scope.launch {
+                                                isExporting = true
+                                                exportStatus = "이미지 저장 중..."
+                                                runCatching { PaperImageExporter.exportSingleReply(note, reply) }
+                                                    .onSuccess { ok ->
+                                                        exportStatus = if (ok) "이미지로 저장했어요." else "저장하지 못했어요."
+                                                    }
+                                                    .onFailure {
+                                                        exportStatus = "이미지로 저장하지 못했어요."
+                                                    }
+                                                isExporting = false
+                                            }
+                                        }
+                                    } else {
+                                        null
+                                    },
                                 )
                             }
                         }

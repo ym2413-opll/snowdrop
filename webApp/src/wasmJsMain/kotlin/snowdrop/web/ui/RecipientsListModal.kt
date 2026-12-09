@@ -24,7 +24,7 @@ import snowdrop.web.dom.HtmlTextField
 @Composable
 fun RecipientsListModal(
     recipients: List<RecipientDto>,
-    isUnlocked: Boolean,
+    isRecipientUnlocked: (RecipientDto) -> Boolean,
     onSelectRecipient: (RecipientDto) -> Unit,
     onClose: () -> Unit,
 ) {
@@ -109,7 +109,7 @@ fun RecipientsListModal(
                             ) {
                                 rowItems.forEach { rec ->
                                     val badge = when {
-                                        isUnlocked -> "${rec.noteCount}통"
+                                        isRecipientUnlocked(rec) -> "${rec.noteCount}통"
                                         rec.myNoteCount > 0 -> "내 편지"
                                         else -> "쓰기"
                                     }

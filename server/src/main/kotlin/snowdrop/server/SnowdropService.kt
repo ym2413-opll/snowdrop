@@ -17,10 +17,20 @@ class SnowdropService(
     private val rateLimiter: LoginRateLimiter = LoginRateLimiter(),
 ) {
 
+    companion object {
+        const val MAX_NOTES_PER_AUTHOR_PER_RECIPIENT = 20
+        const val MAX_NOTES_PER_RECIPIENT = 4096
+    }
+
     data class AuthSession(
         val token: String,
         val sessionId: String,
         val user: UserInfoDto,
+    )
+
+    data class LoginResult(
+        val rawToken: String,
+        val response: LoginResponse,
     )
 
     private data class SettingsRow(
@@ -95,7 +105,7 @@ class SnowdropService(
         return buildStatusDto(settings)
     }
 
-    fun login(req: LoginRequest, clientIp: String = "unknown"): LoginResponse {
+    fun login(req: LoginRequest, clientIp: String = "unknown"): LoginResult {
         val loginId = req.loginId.trim()
         val password = req.password
         val now = timeService.nowEpochMillis()
@@ -118,10 +128,16 @@ class SnowdropService(
                 val passwordSalt: String,
                 val isAdmin: Boolean,
                 val mustChangePassword: Boolean,
+                val earlyUnlockNotes: Boolean,
+                val earlyUnlockReplies: Boolean,
             )
 
             val userRow = conn.prepareStatement(
-                "SELECT id, login_id, display_name, password_hash, password_salt, is_admin, must_change_password FROM users WHERE login_id = ?",
+                """
+                SELECT id, login_id, display_name, password_hash, password_salt,
+                       is_admin, must_change_password, early_unlock_notes, early_unlock_replies
+                FROM users WHERE login_id = ?
+                """.trimIndent(),
             ).use { ps ->
                 ps.setString(1, loginId)
                 ps.executeQuery().use { rs ->
@@ -134,6 +150,8 @@ class SnowdropService(
                         passwordSalt = rs.getString("password_salt"),
                         isAdmin = rs.getInt("is_admin") == 1,
                         mustChangePassword = rs.getInt("must_change_password") == 1,
+                        earlyUnlockNotes = rs.getInt("early_unlock_notes") == 1,
+                        earlyUnlockReplies = rs.getInt("early_unlock_replies") == 1,
                     )
                 }
             }
@@ -176,17 +194,21 @@ class SnowdropService(
             }
 
             val status = buildStatusDto(readSettings(conn))
-            LoginResponse(
-                token = rawToken,
-                sessionId = sessionId,
-                user = toUserInfoDto(
-                    id = userRow.id,
-                    loginId = userRow.loginId,
-                    displayName = userRow.displayName,
-                    isAdmin = userRow.isAdmin,
-                    mustChangePassword = userRow.mustChangePassword,
+            LoginResult(
+                rawToken = rawToken,
+                response = LoginResponse(
+                    sessionId = sessionId,
+                    user = toUserInfoDto(
+                        id = userRow.id,
+                        loginId = userRow.loginId,
+                        displayName = userRow.displayName,
+                        isAdmin = userRow.isAdmin,
+                        mustChangePassword = userRow.mustChangePassword,
+                        earlyUnlockNotes = userRow.earlyUnlockNotes,
+                        earlyUnlockReplies = userRow.earlyUnlockReplies,
+                    ),
+                    status = status,
                 ),
-                status = status,
             )
         }
     }
@@ -210,7 +232,8 @@ class SnowdropService(
             conn.prepareStatement(
                 """
                 SELECT s.id AS session_id, s.expires_at,
-                       u.id AS user_id, u.login_id, u.display_name, u.is_admin, u.must_change_password
+                       u.id AS user_id, u.login_id, u.display_name, u.is_admin, u.must_change_password,
+                       u.early_unlock_notes, u.early_unlock_replies
                 FROM sessions s
                 JOIN users u ON u.id = s.user_id
                 WHERE s.token_hash = ?
@@ -228,6 +251,8 @@ class SnowdropService(
                             displayName = rs.getString("display_name"),
                             isAdmin = rs.getInt("is_admin") == 1,
                             mustChangePassword = rs.getInt("must_change_password") == 1,
+                            earlyUnlockNotes = rs.getInt("early_unlock_notes") == 1,
+                            earlyUnlockReplies = rs.getInt("early_unlock_replies") == 1,
                         ),
                     )
                 }
@@ -270,6 +295,9 @@ class SnowdropService(
     fun changePassword(currentUser: UserInfoDto, currentRawToken: String, req: ChangePasswordRequest): UserInfoDto {
         val currentPassword = req.currentPassword
         val newPassword = req.newPassword
+        val now = timeService.nowEpochMillis()
+        rateLimiter.checkPasswordChangeAllowed(currentUser.id, now)
+
         if (currentPassword.isEmpty() || newPassword.length !in 8..128) {
             throw ApiException(HttpStatusCode.BadRequest, "새 비밀번호는 8자 이상 128자 이하로 입력해 주세요.")
         }
@@ -288,8 +316,10 @@ class SnowdropService(
             } ?: throw ApiException(HttpStatusCode.NotFound, "계정을 찾지 못했어요.")
 
             if (!Security.verifyPassword(currentPassword, creds.salt, creds.hash)) {
+                rateLimiter.recordPasswordChangeFailure(currentUser.id, now)
                 throw ApiException(HttpStatusCode.Unauthorized, "현재 비밀번호가 맞지 않아요.")
             }
+            rateLimiter.clearPasswordChangeFailures(currentUser.id)
 
             val newSalt = Security.generateSalt()
             val newHash = Security.hashPassword(newPassword, newSalt)
@@ -315,7 +345,7 @@ class SnowdropService(
 
     fun listRecipients(currentUser: UserInfoDto): List<RecipientDto> {
         return db.withConnection { conn ->
-            val unlocked = timeService.isUnlocked(readSettings(conn).offsetMinutes)
+            val settings = readSettings(conn)
             conn.prepareStatement(
                 """
                 SELECT r.id, r.user_id, u.display_name, r.created_at,
@@ -330,12 +360,14 @@ class SnowdropService(
                 ps.executeQuery().use { rs ->
                     val list = mutableListOf<RecipientDto>()
                     while (rs.next()) {
+                        val recipientUserId = rs.getString("user_id")
+                        val unlockedForRow = isNotesUnlockedForRecipient(currentUser, recipientUserId, settings)
                         list.add(
                             RecipientDto(
                                 id = rs.getString("id"),
-                                userId = rs.getString("user_id"),
+                                userId = recipientUserId,
                                 name = rs.getString("display_name"),
-                                noteCount = if (unlocked) rs.getInt("total_count") else 0,
+                                noteCount = if (unlockedForRow) rs.getInt("total_count") else 0,
                                 myNoteCount = rs.getInt("my_count"),
                                 createdAtMillis = rs.getLong("created_at"),
                             ),
@@ -349,17 +381,16 @@ class SnowdropService(
 
     fun listNotesForRecipient(recipientId: String, currentUser: UserInfoDto): List<NoteDto> {
         return db.withConnection { conn ->
-            val exists = conn.prepareStatement("SELECT 1 FROM recipients WHERE id = ?").use { ps ->
+            val recipientUserId = conn.prepareStatement("SELECT user_id FROM recipients WHERE id = ?").use { ps ->
                 ps.setString(1, recipientId)
-                ps.executeQuery().use { rs -> rs.next() }
-            }
-            if (!exists) {
-                throw ApiException(HttpStatusCode.NotFound, "받을 사람을 찾지 못했어요.")
-            }
+                ps.executeQuery().use { rs ->
+                    if (!rs.next()) null else rs.getString("user_id")
+                }
+            } ?: throw ApiException(HttpStatusCode.NotFound, "받을 사람을 찾지 못했어요.")
 
             val settings = readSettings(conn)
-            val unlocked = timeService.isUnlocked(settings.offsetMinutes)
-            val replyUnlocked = timeService.isReplyUnlocked(settings.offsetMinutes)
+            val unlocked = isNotesUnlockedForRecipient(currentUser, recipientUserId, settings)
+            val replyUnlocked = isRepliesUnlockedFor(currentUser, settings)
 
             val sql = if (unlocked) {
                 """
@@ -437,7 +468,7 @@ class SnowdropService(
     fun listMyNotes(currentUser: UserInfoDto): List<NoteDto> {
         return db.withConnection { conn ->
             val settings = readSettings(conn)
-            val replyUnlocked = timeService.isReplyUnlocked(settings.offsetMinutes)
+            val replyUnlocked = isRepliesUnlockedFor(currentUser, settings)
             conn.prepareStatement(
                 """
                 SELECT n.id, n.recipient_id, ru.display_name AS recipient_name,
@@ -488,14 +519,16 @@ class SnowdropService(
 
     fun createNote(recipientId: String, currentUser: UserInfoDto, req: CreateOrUpdateNoteRequest): NoteDto {
         val cleanContent = validateNoteContent(req.content)
+        val now = timeService.nowEpochMillis()
+        rateLimiter.checkAndRecordNoteCreate(currentUser.id, now)
 
         return db.inTransaction { conn ->
             val settings = readSettings(conn)
-            ensureWritable(settings)
 
-            val recipientName = conn.prepareStatement(
+            data class RecipientRow(val userId: String, val displayName: String)
+            val recipientRow = conn.prepareStatement(
                 """
-                SELECT u.display_name
+                SELECT r.user_id, u.display_name
                 FROM recipients r
                 JOIN users u ON u.id = r.user_id
                 WHERE r.id = ?
@@ -503,12 +536,44 @@ class SnowdropService(
             ).use { ps ->
                 ps.setString(1, recipientId)
                 ps.executeQuery().use { rs ->
-                    if (!rs.next()) null else rs.getString("display_name")
+                    if (!rs.next()) null
+                    else RecipientRow(
+                        userId = rs.getString("user_id"),
+                        displayName = rs.getString("display_name"),
+                    )
                 }
             } ?: throw ApiException(HttpStatusCode.NotFound, "받을 사람을 찾지 못했어요.")
 
+            ensureWritable(settings, currentUser, recipientRow.userId)
+
+            val myNoteCount = conn.prepareStatement(
+                "SELECT COUNT(*) FROM notes WHERE recipient_id = ? AND author_user_id = ?",
+            ).use { ps ->
+                ps.setString(1, recipientId)
+                ps.setString(2, currentUser.id)
+                ps.executeQuery().use { rs -> rs.next(); rs.getInt(1) }
+            }
+            if (myNoteCount >= MAX_NOTES_PER_AUTHOR_PER_RECIPIENT) {
+                throw ApiException(
+                    HttpStatusCode.TooManyRequests,
+                    "한 사람에게 작성할 수 있는 편지 수(${MAX_NOTES_PER_AUTHOR_PER_RECIPIENT}통)를 초과했어요.",
+                )
+            }
+
+            val totalRecipientNotes = conn.prepareStatement(
+                "SELECT COUNT(*) FROM notes WHERE recipient_id = ?",
+            ).use { ps ->
+                ps.setString(1, recipientId)
+                ps.executeQuery().use { rs -> rs.next(); rs.getInt(1) }
+            }
+            if (totalRecipientNotes >= MAX_NOTES_PER_RECIPIENT) {
+                throw ApiException(
+                    HttpStatusCode.TooManyRequests,
+                    "이 분께 작성할 수 있는 최대 편지 수에 도달했어요.",
+                )
+            }
+
             val noteId = db.allocateGlobalId(conn, "note")
-            val now = timeService.nowEpochMillis()
             conn.prepareStatement(
                 """
                 INSERT INTO notes (id, recipient_id, author_user_id, content, is_anonymous, paper_design, font, created_at, updated_at)
@@ -530,7 +595,7 @@ class SnowdropService(
             NoteDto(
                 id = noteId,
                 recipientId = recipientId,
-                recipientName = recipientName,
+                recipientName = recipientRow.displayName,
                 content = cleanContent,
                 isAnonymous = req.isAnonymous,
                 authorDisplayName = if (req.isAnonymous) null else currentUser.displayName,
@@ -548,10 +613,10 @@ class SnowdropService(
 
         return db.inTransaction { conn ->
             val settings = readSettings(conn)
-            ensureWritable(settings)
 
             data class ExistingRow(
                 val recipientId: String,
+                val recipientUserId: String,
                 val recipientName: String,
                 val authorUserId: String,
                 val createdAt: Long,
@@ -559,7 +624,8 @@ class SnowdropService(
 
             val existing = conn.prepareStatement(
                 """
-                SELECT n.recipient_id, ru.display_name AS recipient_name, n.author_user_id, n.created_at
+                SELECT n.recipient_id, r.user_id AS recipient_user_id, ru.display_name AS recipient_name,
+                       n.author_user_id, n.created_at
                 FROM notes n
                 JOIN recipients r ON r.id = n.recipient_id
                 JOIN users ru ON ru.id = r.user_id
@@ -571,12 +637,15 @@ class SnowdropService(
                     if (!rs.next()) null
                     else ExistingRow(
                         recipientId = rs.getString("recipient_id"),
+                        recipientUserId = rs.getString("recipient_user_id"),
                         recipientName = rs.getString("recipient_name"),
                         authorUserId = rs.getString("author_user_id"),
                         createdAt = rs.getLong("created_at"),
                     )
                 }
             } ?: throw ApiException(HttpStatusCode.NotFound, "수정할 편지를 찾지 못했어요.")
+
+            ensureWritable(settings, currentUser, existing.recipientUserId)
 
             if (existing.authorUserId != currentUser.id) {
                 throw ApiException(HttpStatusCode.Forbidden, "본인이 쓴 편지만 수정할 수 있어요.")
@@ -620,7 +689,6 @@ class SnowdropService(
 
         return db.inTransaction { conn ->
             val settings = readSettings(conn)
-            ensureReplyWritable(settings)
 
             val recipientUserId = conn.prepareStatement(
                 """
@@ -635,6 +703,8 @@ class SnowdropService(
                     if (!rs.next()) null else rs.getString("recipient_user_id")
                 }
             } ?: throw ApiException(HttpStatusCode.NotFound, "답장할 편지를 찾지 못했어요.")
+
+            ensureReplyWritable(settings, currentUser, recipientUserId)
 
             if (recipientUserId != currentUser.id) {
                 throw ApiException(HttpStatusCode.Forbidden, "본인이 받은 편지에만 답장할 수 있어요.")
@@ -709,18 +779,30 @@ class SnowdropService(
     fun deleteReply(noteId: String, currentUser: UserInfoDto) {
         db.inTransaction { conn ->
             val settings = readSettings(conn)
-            ensureReplyWritable(settings)
 
-            val authorUserId = conn.prepareStatement(
-                "SELECT author_user_id FROM replies WHERE note_id = ?",
+            data class ReplyTargetRow(val authorUserId: String, val recipientUserId: String)
+            val replyRow = conn.prepareStatement(
+                """
+                SELECT rep.author_user_id, r.user_id AS recipient_user_id
+                FROM replies rep
+                JOIN notes n ON n.id = rep.note_id
+                JOIN recipients r ON r.id = n.recipient_id
+                WHERE rep.note_id = ?
+                """.trimIndent(),
             ).use { ps ->
                 ps.setString(1, noteId)
                 ps.executeQuery().use { rs ->
-                    if (!rs.next()) null else rs.getString("author_user_id")
+                    if (!rs.next()) null
+                    else ReplyTargetRow(
+                        authorUserId = rs.getString("author_user_id"),
+                        recipientUserId = rs.getString("recipient_user_id"),
+                    )
                 }
             } ?: throw ApiException(HttpStatusCode.NotFound, "삭제할 답장을 찾지 못했어요.")
 
-            if (authorUserId != currentUser.id) {
+            ensureReplyWritable(settings, currentUser, replyRow.recipientUserId)
+
+            if (replyRow.authorUserId != currentUser.id) {
                 throw ApiException(HttpStatusCode.Forbidden, "본인이 쓴 답장만 삭제할 수 있어요.")
             }
 
@@ -792,7 +874,10 @@ class SnowdropService(
         requireAdmin(currentUser)
         return db.withConnection { conn ->
             conn.prepareStatement(
-                "SELECT id, login_id, display_name, is_admin, created_at FROM users ORDER BY created_at ASC",
+                """
+                SELECT id, login_id, display_name, is_admin, created_at, early_unlock_notes, early_unlock_replies
+                FROM users ORDER BY created_at ASC
+                """.trimIndent(),
             ).use { ps ->
                 ps.executeQuery().use { rs ->
                     val list = mutableListOf<AdminUserSummaryDto>()
@@ -804,10 +889,59 @@ class SnowdropService(
                                 displayName = rs.getString("display_name"),
                                 isAdmin = rs.getInt("is_admin") == 1,
                                 createdAtMillis = rs.getLong("created_at"),
+                                earlyUnlockNotes = rs.getInt("early_unlock_notes") == 1,
+                                earlyUnlockReplies = rs.getInt("early_unlock_replies") == 1,
                             ),
                         )
                     }
                     list
+                }
+            }
+        }
+    }
+
+    fun updateUserEarlyUnlockAdmin(
+        currentUser: UserInfoDto,
+        targetUserId: String,
+        req: UpdateUserEarlyUnlockRequest,
+    ): AdminUserSummaryDto {
+        requireAdmin(currentUser)
+        val cleanTargetId = targetUserId.trim()
+        if (cleanTargetId.isEmpty()) {
+            throw ApiException(HttpStatusCode.BadRequest, "대상 계정을 골라 주세요.")
+        }
+
+        return db.inTransaction { conn ->
+            val updated = conn.prepareStatement(
+                "UPDATE users SET early_unlock_notes = ?, early_unlock_replies = ? WHERE id = ?",
+            ).use { ps ->
+                ps.setInt(1, if (req.earlyUnlockNotes) 1 else 0)
+                ps.setInt(2, if (req.earlyUnlockReplies) 1 else 0)
+                ps.setString(3, cleanTargetId)
+                ps.executeUpdate()
+            }
+            if (updated == 0) {
+                throw ApiException(HttpStatusCode.NotFound, "해당 계정을 찾지 못했어요.")
+            }
+
+            conn.prepareStatement(
+                """
+                SELECT id, login_id, display_name, is_admin, created_at, early_unlock_notes, early_unlock_replies
+                FROM users WHERE id = ?
+                """.trimIndent(),
+            ).use { ps ->
+                ps.setString(1, cleanTargetId)
+                ps.executeQuery().use { rs ->
+                    if (!rs.next()) throw ApiException(HttpStatusCode.NotFound, "해당 계정을 찾지 못했어요.")
+                    AdminUserSummaryDto(
+                        id = rs.getString("id"),
+                        loginId = rs.getString("login_id"),
+                        displayName = rs.getString("display_name"),
+                        isAdmin = rs.getInt("is_admin") == 1,
+                        createdAtMillis = rs.getLong("created_at"),
+                        earlyUnlockNotes = rs.getInt("early_unlock_notes") == 1,
+                        earlyUnlockReplies = rs.getInt("early_unlock_replies") == 1,
+                    )
                 }
             }
         }
@@ -1113,6 +1247,8 @@ class SnowdropService(
         displayName: String,
         isAdmin: Boolean,
         mustChangePassword: Boolean,
+        earlyUnlockNotes: Boolean = false,
+        earlyUnlockReplies: Boolean = false,
     ): UserInfoDto {
         return UserInfoDto(
             id = id,
@@ -1121,6 +1257,8 @@ class SnowdropService(
             isAdmin = isAdmin,
             mustChangePassword = mustChangePassword,
             bgmVideoId = bgmConfig.resolveBgmVideoId(displayName),
+            earlyUnlockNotes = earlyUnlockNotes,
+            earlyUnlockReplies = earlyUnlockReplies,
         )
     }
 
@@ -1176,24 +1314,43 @@ class SnowdropService(
         )
     }
 
-    private fun ensureWritable(settings: SettingsRow) {
+    private fun isNotesUnlockedForRecipient(
+        user: UserInfoDto,
+        recipientUserId: String,
+        settings: SettingsRow,
+    ): Boolean {
+        return timeService.isUnlocked(settings.offsetMinutes) ||
+            (user.earlyUnlockNotes && recipientUserId == user.id)
+    }
+
+    private fun isRepliesUnlockedFor(user: UserInfoDto, settings: SettingsRow): Boolean {
+        return timeService.isReplyUnlocked(settings.offsetMinutes) || user.earlyUnlockReplies
+    }
+
+    private fun ensureWritable(settings: SettingsRow, currentUser: UserInfoDto, recipientUserId: String) {
         if (settings.isWritingLocked) {
             throw ApiException(HttpStatusCode.Locked, "지금은 편지 작성이 잠겨 있어요.")
         }
         if (timeService.isUnlocked(settings.offsetMinutes)) {
             throw ApiException(HttpStatusCode.Forbidden, "성탄절이 되어 더는 작성하거나 수정할 수 없어요.")
         }
+        if (currentUser.earlyUnlockNotes && recipientUserId == currentUser.id) {
+            throw ApiException(HttpStatusCode.Forbidden, "조기 개방된 본인의 롤링 페이퍼에는 더는 편지를 작성하거나 수정할 수 없어요.")
+        }
     }
 
-    private fun ensureReplyWritable(settings: SettingsRow) {
+    private fun ensureReplyWritable(settings: SettingsRow, currentUser: UserInfoDto, recipientUserId: String) {
         if (settings.isWritingLocked) {
             throw ApiException(HttpStatusCode.Locked, "지금은 답장 작성이 잠겨 있어요.")
         }
-        if (!timeService.isUnlocked(settings.offsetMinutes)) {
+        if (!isNotesUnlockedForRecipient(currentUser, recipientUserId, settings)) {
             throw ApiException(HttpStatusCode.Forbidden, "롤링 페이퍼가 공개된 뒤에 답장할 수 있어요.")
         }
         if (timeService.isReplyUnlocked(settings.offsetMinutes)) {
             throw ApiException(HttpStatusCode.Forbidden, "새해 자정이 지나 더는 답장을 작성하거나 수정할 수 없어요.")
+        }
+        if (currentUser.earlyUnlockReplies) {
+            throw ApiException(HttpStatusCode.Forbidden, "답장이 조기 개방되어 더는 답장을 작성하거나 수정할 수 없어요.")
         }
     }
 

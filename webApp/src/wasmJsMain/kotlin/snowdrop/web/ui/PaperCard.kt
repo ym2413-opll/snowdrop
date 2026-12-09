@@ -160,6 +160,10 @@ fun PaperCard(
     isReplyUnlocked: Boolean = false,
     canReply: Boolean = false,
     onReplyClick: (() -> Unit)? = null,
+    canSaveNoteImage: Boolean = false,
+    onSaveNoteImage: (() -> Unit)? = null,
+    canSaveReplyImage: Boolean = false,
+    onSaveReplyImage: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val handwritingFamily = FontLoader.rememberHandwritingFontFamilyOrNull(note.font)
@@ -190,17 +194,35 @@ fun PaperCard(
                         fontSize = if (isCompact) 18.sp else 20.sp,
                         fontWeight = FontWeight.Bold,
                     )
-                    if (canEdit) {
-                        TextButton(
-                            onClick = onEditClick,
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                        ) {
-                            Text(
-                                text = "수정",
-                                color = accentColor,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold,
-                            )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (canSaveNoteImage && onSaveNoteImage != null) {
+                            TextButton(
+                                onClick = onSaveNoteImage,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            ) {
+                                Text(
+                                    text = "이미지 저장",
+                                    color = accentColor,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                        }
+                        if (canEdit) {
+                            TextButton(
+                                onClick = onEditClick,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            ) {
+                                Text(
+                                    text = "수정",
+                                    color = accentColor,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
                         }
                     }
                 }
@@ -305,17 +327,35 @@ fun PaperCard(
                             fontSize = if (isCompact) 16.sp else 18.sp,
                             fontWeight = FontWeight.Bold,
                         )
-                        if (!isReplyUnlocked && reply.isMine) {
-                            Text(
-                                text = "1월 1일 공개",
-                                color = replyAccentColor,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .border(1.dp, replyAccentColor.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
-                                    .padding(horizontal = 7.dp, vertical = 2.dp),
-                            )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (canSaveReplyImage && onSaveReplyImage != null) {
+                                TextButton(
+                                    onClick = onSaveReplyImage,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                ) {
+                                    Text(
+                                        text = "이미지 저장",
+                                        color = replyAccentColor,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                            }
+                            if (!isReplyUnlocked && reply.isMine) {
+                                Text(
+                                    text = "1월 1일 공개",
+                                    color = replyAccentColor,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .border(1.dp, replyAccentColor.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
+                                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                                )
+                            }
                         }
                     }
 

@@ -29,7 +29,9 @@ dependencies {
 }
 
 val syncWebDist by tasks.registering(Sync::class) {
-    from(project(":webApp").tasks.named("wasmJsBrowserDistribution"))
+    from(project(":webApp").tasks.named("wasmJsBrowserDistribution")) {
+        exclude("*.map")
+    }
     into(layout.projectDirectory.dir("src/main/resources/static/web"))
 }
 

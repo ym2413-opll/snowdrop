@@ -35,6 +35,7 @@ private enum class AdminTab(val title: String) {
     SETTINGS("설정"),
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AdminModal(
     status: ServerStatusDto,
@@ -530,67 +531,135 @@ fun AdminModal(
                                     Text("전체 계정 (${users.size}명)", color = Color(0xFFD6E6FA), fontWeight = FontWeight.Bold, fontSize = 14.sp)
                                 }
                                 items(users, key = { it.id }) { u ->
-                                    Row(
+                                    Column(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .clip(RoundedCornerShape(10.dp))
                                             .background(Color(0xFF142748))
                                             .padding(horizontal = 12.dp, vertical = 8.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically,
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
-                                        Column(
-                                            modifier = Modifier.weight(1f),
-                                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
                                         ) {
-                                            Text(
-                                                text = "${formatHonorific(u.displayName)}${if (u.isAdmin) " (관리자)" else ""} · ${u.loginId}",
-                                                color = Color(0xFFF0F6FF),
-                                                fontSize = 13.sp,
-                                            )
-                                            if (!isCompact) {
-                                                Text(u.id, color = Color(0xFF93B2D6), fontSize = 11.sp)
-                                            }
-                                        }
-                                        if (confirmResetUserId == u.id) {
-                                            Row(
-                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
+                                            Column(
+                                                modifier = Modifier.weight(1f),
+                                                verticalArrangement = Arrangement.spacedBy(2.dp),
                                             ) {
-                                                Button(
-                                                    onClick = {
-                                                        scope.launch {
-                                                            runCatching { ApiClient.resetUserPasswordAdmin(u.id) }
-                                                                .onSuccess { res ->
-                                                                    confirmResetUserId = null
-                                                                    latestResetCredential = res
-                                                                    showInfo("${formatHonorific(res.displayName)}의 비밀번호를 초기화했어요.")
-                                                                }
-                                                                .onFailure {
-                                                                    confirmResetUserId = null
-                                                                    showErr(it.message ?: "초기화하지 못했어요.")
-                                                                }
-                                                        }
-                                                    },
-                                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFA94452)),
-                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                                ) {
-                                                    Text("확인", fontSize = 12.sp)
+                                                Text(
+                                                    text = "${formatHonorific(u.displayName)}${if (u.isAdmin) " (관리자)" else ""} · ${u.loginId}",
+                                                    color = Color(0xFFF0F6FF),
+                                                    fontSize = 13.sp,
+                                                )
+                                                if (!isCompact) {
+                                                    Text(u.id, color = Color(0xFF93B2D6), fontSize = 11.sp)
                                                 }
+                                            }
+                                            if (confirmResetUserId == u.id) {
+                                                Row(
+                                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                ) {
+                                                    Button(
+                                                        onClick = {
+                                                            scope.launch {
+                                                                runCatching { ApiClient.resetUserPasswordAdmin(u.id) }
+                                                                    .onSuccess { res ->
+                                                                        confirmResetUserId = null
+                                                                        latestResetCredential = res
+                                                                        showInfo("${formatHonorific(res.displayName)}의 비밀번호를 초기화했어요.")
+                                                                    }
+                                                                    .onFailure {
+                                                                        confirmResetUserId = null
+                                                                        showErr(it.message ?: "초기화하지 못했어요.")
+                                                                    }
+                                                            }
+                                                        },
+                                                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFA94452)),
+                                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                    ) {
+                                                        Text("확인", fontSize = 12.sp)
+                                                    }
+                                                    TextButton(
+                                                        onClick = { confirmResetUserId = null },
+                                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                                    ) {
+                                                        Text("취소", color = Color(0xFFCDE0F7), fontSize = 12.sp)
+                                                    }
+                                                }
+                                            } else {
                                                 TextButton(
-                                                    onClick = { confirmResetUserId = null },
+                                                    onClick = { confirmResetUserId = u.id },
                                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                                                 ) {
-                                                    Text("취소", color = Color(0xFFCDE0F7), fontSize = 12.sp)
+                                                    Text("비밀번호 초기화", color = Color(0xFFFFDF80), fontSize = 12.sp)
                                                 }
                                             }
-                                        } else {
-                                            TextButton(
-                                                onClick = { confirmResetUserId = u.id },
-                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                            ) {
-                                                Text("비밀번호 초기화", color = Color(0xFFFFDF80), fontSize = 12.sp)
-                                            }
+                                        }
+
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                                            itemVerticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            ChoicePill(
+                                                label = "페이퍼 조기개방",
+                                                selected = u.earlyUnlockNotes,
+                                                onClick = {
+                                                    val nextNotes = !u.earlyUnlockNotes
+                                                    scope.launch {
+                                                        runCatching {
+                                                            ApiClient.updateUserEarlyUnlock(
+                                                                userId = u.id,
+                                                                earlyUnlockNotes = nextNotes,
+                                                                earlyUnlockReplies = u.earlyUnlockReplies,
+                                                            )
+                                                        }.onSuccess { updated ->
+                                                            users = users.map { if (it.id == updated.id) updated else it }
+                                                            showInfo(
+                                                                if (updated.earlyUnlockNotes) {
+                                                                    "${formatHonorific(updated.displayName)}의 롤링 페이퍼를 조기 개방했어요."
+                                                                } else {
+                                                                    "${formatHonorific(updated.displayName)}의 롤링 페이퍼 조기 개방을 해제했어요."
+                                                                },
+                                                            )
+                                                            onDataChanged()
+                                                        }.onFailure {
+                                                            showErr(it.message ?: "변경하지 못했어요.")
+                                                        }
+                                                    }
+                                                },
+                                            )
+                                            ChoicePill(
+                                                label = "답장 조기개방",
+                                                selected = u.earlyUnlockReplies,
+                                                onClick = {
+                                                    val nextReplies = !u.earlyUnlockReplies
+                                                    scope.launch {
+                                                        runCatching {
+                                                            ApiClient.updateUserEarlyUnlock(
+                                                                userId = u.id,
+                                                                earlyUnlockNotes = u.earlyUnlockNotes,
+                                                                earlyUnlockReplies = nextReplies,
+                                                            )
+                                                        }.onSuccess { updated ->
+                                                            users = users.map { if (it.id == updated.id) updated else it }
+                                                            showInfo(
+                                                                if (updated.earlyUnlockReplies) {
+                                                                    "${formatHonorific(updated.displayName)}의 답장을 조기 개방했어요."
+                                                                } else {
+                                                                    "${formatHonorific(updated.displayName)}의 답장 조기 개방을 해제했어요."
+                                                                },
+                                                            )
+                                                            onDataChanged()
+                                                        }.onFailure {
+                                                            showErr(it.message ?: "변경하지 못했어요.")
+                                                        }
+                                                    }
+                                                },
+                                            )
                                         }
                                     }
                                 }

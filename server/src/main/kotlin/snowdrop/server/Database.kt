@@ -123,6 +123,8 @@ class Database(private val jdbcUrl: String) {
                         password_salt TEXT NOT NULL,
                         is_admin INTEGER NOT NULL,
                         must_change_password INTEGER NOT NULL DEFAULT 0,
+                        early_unlock_notes INTEGER NOT NULL DEFAULT 0,
+                        early_unlock_replies INTEGER NOT NULL DEFAULT 0,
                         created_at INTEGER NOT NULL
                     )
                     """.trimIndent(),
@@ -176,6 +178,25 @@ class Database(private val jdbcUrl: String) {
                     )
                     """.trimIndent(),
                 )
+            }
+
+            val userColumns = HashSet<String>()
+            conn.prepareStatement("PRAGMA table_info(users)").use { ps ->
+                ps.executeQuery().use { rs ->
+                    while (rs.next()) {
+                        userColumns.add(rs.getString("name"))
+                    }
+                }
+            }
+            if ("early_unlock_notes" !in userColumns) {
+                conn.createStatement().use {
+                    it.execute("ALTER TABLE users ADD COLUMN early_unlock_notes INTEGER NOT NULL DEFAULT 0")
+                }
+            }
+            if ("early_unlock_replies" !in userColumns) {
+                conn.createStatement().use {
+                    it.execute("ALTER TABLE users ADD COLUMN early_unlock_replies INTEGER NOT NULL DEFAULT 0")
+                }
             }
 
             val hasSettings = conn.prepareStatement("SELECT 1 FROM server_settings WHERE singleton_key = 1").use { ps ->

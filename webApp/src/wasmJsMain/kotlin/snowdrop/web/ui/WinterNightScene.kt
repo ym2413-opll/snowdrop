@@ -90,7 +90,7 @@ private val compactOrnamentAnchors = listOf(
 @Composable
 fun WinterNightScene(
     recipients: List<RecipientDto>,
-    isUnlocked: Boolean,
+    isRecipientUnlocked: (RecipientDto) -> Boolean,
     onRecipientClick: (RecipientDto) -> Unit,
     onShowAllRecipients: () -> Unit = {},
     modifier: Modifier = Modifier,
@@ -285,7 +285,7 @@ fun WinterNightScene(
             OrnamentTag(
                 recipient = recipient,
                 index = index,
-                isUnlocked = isUnlocked,
+                isUnlocked = isRecipientUnlocked(recipient),
                 isCompact = isCompact,
                 onClick = { onRecipientClick(recipient) },
                 modifier = Modifier
@@ -317,7 +317,7 @@ fun WinterNightScene(
                     OrnamentTag(
                         recipient = recipient,
                         index = i + treeRecipients.size,
-                        isUnlocked = isUnlocked,
+                        isUnlocked = isRecipientUnlocked(recipient),
                         isCompact = isCompact,
                         onClick = { onRecipientClick(recipient) },
                     )

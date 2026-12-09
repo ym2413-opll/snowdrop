@@ -184,6 +184,21 @@ object ApiClient {
         return json.decodeFromString(requestRaw("/api/admin/users/$encoded/reset-password", "POST"))
     }
 
+    suspend fun updateUserEarlyUnlock(
+        userId: String,
+        earlyUnlockNotes: Boolean,
+        earlyUnlockReplies: Boolean,
+    ): AdminUserSummaryDto {
+        val encoded = jsEncodeURIComponent(userId)
+        val body = json.encodeToString(
+            UpdateUserEarlyUnlockRequest(
+                earlyUnlockNotes = earlyUnlockNotes,
+                earlyUnlockReplies = earlyUnlockReplies,
+            ),
+        )
+        return json.decodeFromString(requestRaw("/api/admin/users/$encoded/early-unlock", "PUT", body))
+    }
+
     suspend fun listAllNotesAdmin(): List<AdminNoteDto> {
         return json.decodeFromString(requestRaw("/api/admin/notes"))
     }

@@ -106,6 +106,7 @@ fun App() {
     suspend fun refreshAuthenticatedData() {
         runCatching { ApiClient.getStatus() }.onSuccess(::applyStatus)
         if (currentUser != null) {
+            runCatching { ApiClient.getMe() }.onSuccess { currentUser = it }
             runCatching { ApiClient.listRecipients() }.onSuccess { recipients = it }
         }
     }
@@ -181,19 +182,31 @@ fun App() {
                 if (secondsSinceSync >= 20 || crossedUnlock || crossedReplyUnlock) {
                     secondsSinceSync = 0
                     runCatching { ApiClient.getStatus() }.onSuccess(::applyStatus)
+                    if (currentUser != null) {
+                        runCatching { ApiClient.getMe() }.onSuccess { currentUser = it }
+                    }
                 }
             }
         }
     }
 
     val status = serverStatus
-    val effectiveUnlocked = status != null && (status.isUnlocked || displayServerMillis >= status.unlockEpochMillis)
-    val effectiveReplyUnlocked = status != null &&
+    val globalUnlocked = status != null && (status.isUnlocked || displayServerMillis >= status.unlockEpochMillis)
+    val globalReplyUnlocked = status != null &&
         (status.isReplyUnlocked || displayServerMillis >= status.replyUnlockEpochMillis)
+    val effectiveReplyUnlocked = globalReplyUnlocked || (currentUser?.earlyUnlockReplies == true)
+    val isRecipientUnlocked: (RecipientDto) -> Boolean = { rec ->
+        globalUnlocked || (currentUser?.earlyUnlockNotes == true && rec.userId == currentUser?.id)
+    }
 
-    // Auto-refresh open modal and recipient counts when Christmas or Jan 1 reply unlock happens
-    LaunchedEffect(effectiveUnlocked, effectiveReplyUnlocked) {
-        if ((effectiveUnlocked || effectiveReplyUnlocked) && currentUser != null) {
+    // Auto-refresh open modal and recipient counts when unlock or early-unlock state changes
+    LaunchedEffect(
+        globalUnlocked,
+        globalReplyUnlocked,
+        currentUser?.earlyUnlockNotes,
+        currentUser?.earlyUnlockReplies,
+    ) {
+        if (currentUser != null) {
             refreshAuthenticatedData()
             val modal = activeModal
             if (modal is ActiveModal.RecipientNotes) {
@@ -219,7 +232,7 @@ fun App() {
 
             WinterNightScene(
                 recipients = if (currentUser != null) recipients else emptyList(),
-                isUnlocked = effectiveUnlocked,
+                isRecipientUnlocked = isRecipientUnlocked,
                 onRecipientClick = { recipient ->
                     if (currentUser != null) {
                         scope.launch { openRecipientModal(recipient) }
@@ -437,7 +450,7 @@ fun App() {
                 ActiveModal.RecipientsList -> {
                     RecipientsListModal(
                         recipients = recipients,
-                        isUnlocked = effectiveUnlocked,
+                        isRecipientUnlocked = isRecipientUnlocked,
                         onSelectRecipient = { selected ->
                             scope.launch { openRecipientModal(selected) }
                         },
@@ -452,7 +465,7 @@ fun App() {
                         notes = modalNotes,
                         isLoading = modalLoading,
                         errorMessage = modalError,
-                        isUnlocked = effectiveUnlocked,
+                        isUnlocked = isRecipientUnlocked(modal.recipient),
                         isReplyUnlocked = effectiveReplyUnlocked,
                         isWritingLocked = status?.isWritingLocked == true,
                         onWriteNew = {
@@ -591,7 +604,13 @@ fun App() {
                     MyNotesModal(
                         notes = modalNotes,
                         isLoading = modalLoading,
-                        isUnlocked = effectiveUnlocked,
+                        isUnlocked = globalUnlocked,
+                        isNoteRecipientUnlocked = { note ->
+                            globalUnlocked || (
+                                currentUser?.earlyUnlockNotes == true &&
+                                    recipients.any { it.id == note.recipientId && it.userId == currentUser?.id }
+                                )
+                        },
                         isReplyUnlocked = effectiveReplyUnlocked,
                         isWritingLocked = status?.isWritingLocked == true,
                         onEditNote = { note ->

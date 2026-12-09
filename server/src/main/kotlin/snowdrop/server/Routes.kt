@@ -21,7 +21,7 @@ private val CSP_POLICY = listOf(
     "script-src 'self' 'wasm-unsafe-eval' https://www.youtube.com https://s.ytimg.com",
     "style-src 'self' 'unsafe-inline'",
     "frame-src https://www.youtube.com https://www.youtube-nocookie.com",
-    "img-src 'self' data: https://i.ytimg.com",
+    "img-src 'self' data: blob: https://i.ytimg.com",
     "font-src 'self' https://fonts.gstatic.com",
     "connect-src 'self' https://fonts.gstatic.com",
     "frame-ancestors 'none'",
@@ -96,11 +96,11 @@ fun Application.configureSnowdropModule(
             post("/auth/login") {
                 val req = call.receive<LoginRequest>()
                 val clientIp = resolveClientIp(call)
-                val loginResponse = service.login(req, clientIp)
+                val loginResult = service.login(req, clientIp)
                 call.response.cookies.append(
                     Cookie(
                         name = SESSION_COOKIE_NAME,
-                        value = loginResponse.token,
+                        value = loginResult.rawToken,
                         maxAge = 30 * 24 * 60 * 60,
                         path = "/",
                         httpOnly = true,
@@ -108,7 +108,7 @@ fun Application.configureSnowdropModule(
                         extensions = mapOf("SameSite" to "Strict"),
                     ),
                 )
-                call.respond(loginResponse)
+                call.respond(loginResult.response)
             }
 
             post("/auth/logout") {
@@ -225,6 +225,14 @@ fun Application.configureSnowdropModule(
                     val id = call.parameters["id"]
                         ?: throw ApiException(HttpStatusCode.BadRequest, "계정 ID가 빠져 있어요.")
                     call.respond(service.resetUserPasswordAdmin(auth.user, auth.token, id))
+                }
+
+                put("/users/{id}/early-unlock") {
+                    val auth = service.authenticate(extractSessionToken(call))
+                    val id = call.parameters["id"]
+                        ?: throw ApiException(HttpStatusCode.BadRequest, "계정 ID가 빠져 있어요.")
+                    val req = call.receive<UpdateUserEarlyUnlockRequest>()
+                    call.respond(service.updateUserEarlyUnlockAdmin(auth.user, id, req))
                 }
 
                 get("/notes") {

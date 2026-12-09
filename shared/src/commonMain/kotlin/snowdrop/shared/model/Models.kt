@@ -118,6 +118,8 @@ data class UserInfoDto(
     val isAdmin: Boolean,
     val mustChangePassword: Boolean,
     val bgmVideoId: String,
+    val earlyUnlockNotes: Boolean = false,
+    val earlyUnlockReplies: Boolean = false,
 )
 
 @Serializable
@@ -128,7 +130,6 @@ data class LoginRequest(
 
 @Serializable
 data class LoginResponse(
-    val token: String,
     val sessionId: String,
     val user: UserInfoDto,
     val status: ServerStatusDto,
@@ -249,6 +250,14 @@ data class AdminUserSummaryDto(
     val displayName: String,
     val isAdmin: Boolean,
     val createdAtMillis: Long,
+    val earlyUnlockNotes: Boolean = false,
+    val earlyUnlockReplies: Boolean = false,
+)
+
+@Serializable
+data class UpdateUserEarlyUnlockRequest(
+    val earlyUnlockNotes: Boolean,
+    val earlyUnlockReplies: Boolean,
 )
 
 @Serializable
