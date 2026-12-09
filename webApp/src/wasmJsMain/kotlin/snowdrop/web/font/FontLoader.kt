@@ -1,9 +1,13 @@
 package snowdrop.web.font
 
 import androidx.compose.runtime.*
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.platform.Font
+import androidx.compose.ui.text.withStyle
 import kotlinx.browser.window
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -19,6 +23,8 @@ object FontLoader {
 
     private val cache = mutableStateMapOf<HandwritingFont, FontFamily>()
     private val inFlight = mutableSetOf<HandwritingFont>()
+    private val jpCache = mutableStateMapOf<HandwritingFont, FontFamily>()
+    private val jpInFlight = mutableSetOf<HandwritingFont>()
 
     suspend fun preloadUiFont(): FontFamily? {
         uiFontFamily?.let { return it }
@@ -74,6 +80,82 @@ object FontLoader {
     @Composable
     fun rememberHandwritingFontFamily(font: HandwritingFont): FontFamily {
         return rememberHandwritingFontFamilyOrNull(font) ?: uiFontFamily ?: FontFamily.SansSerif
+    }
+
+    suspend fun preloadJpFallbackFont(font: HandwritingFont): FontFamily? {
+        jpCache[font]?.let { return it }
+        if (!jpInFlight.add(font)) return jpCache[font]
+        return try {
+            val bytes = fetchFontBytes("/fonts/${font.jpFileName}")
+            val family = FontFamily(
+                Font(identity = "${font.name}-jp-normal", data = bytes, weight = FontWeight.Normal),
+                Font(identity = "${font.name}-jp-bold", data = bytes, weight = FontWeight.Bold),
+            )
+            jpCache[font] = family
+            family
+        } catch (_: Throwable) {
+            null
+        } finally {
+            jpInFlight.remove(font)
+        }
+    }
+
+    @Composable
+    fun rememberJpFallbackFontFamily(
+        font: HandwritingFont,
+        needed: Boolean = true,
+    ): FontFamily {
+        val cached = jpCache[font]
+        LaunchedEffect(font, needed) {
+            if (needed && !jpCache.containsKey(font)) {
+                preloadJpFallbackFont(font)
+            }
+        }
+        return cached ?: uiFontFamily ?: FontFamily.SansSerif
+    }
+
+    fun containsJapaneseOrCjk(text: String): Boolean {
+        return text.any(::isJapaneseOrCjkChar)
+    }
+
+    fun buildHandwritingText(
+        text: String,
+        jpFallbackFamily: FontFamily,
+    ): AnnotatedString {
+        if (text.isEmpty() || !containsJapaneseOrCjk(text)) {
+            return AnnotatedString(text)
+        }
+        return buildAnnotatedString {
+            var i = 0
+            while (i < text.length) {
+                val isJp = isJapaneseOrCjkChar(text[i])
+                var j = i + 1
+                while (j < text.length && isJapaneseOrCjkChar(text[j]) == isJp) {
+                    j++
+                }
+                val chunk = text.substring(i, j)
+                if (isJp) {
+                    withStyle(SpanStyle(fontFamily = jpFallbackFamily)) {
+                        append(chunk)
+                    }
+                } else {
+                    append(chunk)
+                }
+                i = j
+            }
+        }
+    }
+
+    private fun isJapaneseOrCjkChar(c: Char): Boolean {
+        return c in '\u3040'..'\u309F' ||
+            c in '\u30A0'..'\u30FF' ||
+            c in '\u31F0'..'\u31FF' ||
+            c in '\uFF65'..'\uFF9F' ||
+            c in '\u4E00'..'\u9FFF' ||
+            c in '\u3400'..'\u4DBF' ||
+            c in '\uF900'..'\uFAFF' ||
+            c in '\u3000'..'\u303F' ||
+            c in '\uFF01'..'\uFF60'
     }
 
     private suspend fun fetchFontBytes(url: String): ByteArray {

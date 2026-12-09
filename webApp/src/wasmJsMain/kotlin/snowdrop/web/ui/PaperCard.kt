@@ -171,6 +171,18 @@ fun PaperCard(
     val textColor = Color(note.paperDesign.textHex)
     val accentColor = Color(note.paperDesign.accentHex)
 
+    val recipientHeaderText = "${formatHonorific(note.recipientName)}에게"
+    val fromLabel = when {
+        note.isAnonymous && note.isMine -> "익명 (내 글)"
+        note.isAnonymous -> "익명"
+        !note.authorDisplayName.isNullOrBlank() -> formatHonorific(note.authorDisplayName!!)
+        else -> ""
+    }
+    val hasJpInNote = FontLoader.containsJapaneseOrCjk(recipientHeaderText) ||
+        FontLoader.containsJapaneseOrCjk(note.content) ||
+        FontLoader.containsJapaneseOrCjk(fromLabel)
+    val noteJpFallback = FontLoader.rememberJpFallbackFontFamily(note.font, needed = hasJpInNote)
+
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
         val isCompact = maxWidth < 460.dp
 
@@ -188,7 +200,7 @@ fun PaperCard(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "${formatHonorific(note.recipientName)}에게",
+                        text = FontLoader.buildHandwritingText(recipientHeaderText, noteJpFallback),
                         color = accentColor,
                         fontFamily = handwritingFamily ?: uiFamily,
                         fontSize = if (isCompact) 18.sp else 20.sp,
@@ -243,7 +255,7 @@ fun PaperCard(
                     }
                 } else {
                     Text(
-                        text = note.content,
+                        text = FontLoader.buildHandwritingText(note.content, noteJpFallback),
                         color = textColor,
                         fontFamily = handwritingFamily,
                         fontSize = if (isCompact) 21.sp else 25.sp,
@@ -262,15 +274,9 @@ fun PaperCard(
                         color = textColor.copy(alpha = 0.42f),
                         fontSize = 10.sp,
                     )
-                    val fromLabel = when {
-                        note.isAnonymous && note.isMine -> "익명 (내 글)"
-                        note.isAnonymous -> "익명"
-                        !note.authorDisplayName.isNullOrBlank() -> formatHonorific(note.authorDisplayName!!)
-                        else -> ""
-                    }
                     if (fromLabel.isNotEmpty() && handwritingFamily != null) {
                         Text(
-                            text = fromLabel,
+                            text = FontLoader.buildHandwritingText(fromLabel, noteJpFallback),
                             color = accentColor,
                             fontFamily = handwritingFamily,
                             fontSize = if (isCompact) 17.sp else 19.sp,
@@ -309,6 +315,10 @@ fun PaperCard(
                 val replyFontFamily = FontLoader.rememberHandwritingFontFamilyOrNull(reply.font)
                 val replyTextColor = Color(reply.paperDesign.textHex)
                 val replyAccentColor = Color(reply.paperDesign.accentHex)
+                val replyHeaderText = "${formatHonorific(reply.authorDisplayName)}의 답장"
+                val hasJpInReply = FontLoader.containsJapaneseOrCjk(replyHeaderText) ||
+                    FontLoader.containsJapaneseOrCjk(reply.content)
+                val replyJpFallback = FontLoader.rememberJpFallbackFontFamily(reply.font, needed = hasJpInReply)
 
                 PaperSurface(
                     design = reply.paperDesign,
@@ -321,7 +331,7 @@ fun PaperCard(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = "${formatHonorific(reply.authorDisplayName)}의 답장",
+                            text = FontLoader.buildHandwritingText(replyHeaderText, replyJpFallback),
                             color = replyAccentColor,
                             fontFamily = replyFontFamily ?: uiFamily,
                             fontSize = if (isCompact) 16.sp else 18.sp,
@@ -375,7 +385,7 @@ fun PaperCard(
                         }
                     } else {
                         Text(
-                            text = reply.content,
+                            text = FontLoader.buildHandwritingText(reply.content, replyJpFallback),
                             color = replyTextColor,
                             fontFamily = replyFontFamily,
                             fontSize = if (isCompact) 19.sp else 23.sp,

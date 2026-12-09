@@ -59,42 +59,60 @@ enum class HandwritingFont(
     val koreanName: String,
     val fileName: String,
     val cssFamily: String,
+    val jpFileName: String,
+    val jpCssFamily: String,
 ) {
     YE_BBEUN_MIN_GYEONG(
         koreanName = "나눔손글씨 예쁜 민경체",
         fileName = "NanumYeBbeunMinGyeongCe.ttf",
         cssFamily = "NanumYeBbeunMinGyeongCe",
+        jpFileName = "Yomogi-Regular.ttf",
+        jpCssFamily = "Yomogi",
     ),
     GOM_SIN(
         koreanName = "나눔손글씨 곰신체",
         fileName = "NanumGomSinCe.ttf",
         cssFamily = "NanumGomSinCe",
+        jpFileName = "HachiMaruPop-Regular.ttf",
+        jpCssFamily = "HachiMaruPop",
     ),
     DA_HAENG(
         koreanName = "나눔손글씨 다행체",
         fileName = "NanumDaHaengCe.ttf",
         cssFamily = "NanumDaHaengCe",
+        jpFileName = "KleeOne-SemiBold.ttf",
+        jpCssFamily = "KleeOne",
     ),
     DDAR_E_GE_EOM_MA_GA(
         koreanName = "나눔손글씨 딸에게 엄마가",
         fileName = "NanumDdarEGeEomMaGa.ttf",
         cssFamily = "NanumDdarEGeEomMaGa",
+        jpFileName = "ZenKurenaido-Regular.ttf",
+        jpCssFamily = "ZenKurenaido",
     ),
     BU_JANG_NIM_NUN_CI(
         koreanName = "나눔손글씨 부장님 눈치체",
         fileName = "NanumBuJangNimNunCiCe.ttf",
         cssFamily = "NanumBuJangNimNunCiCe",
+        jpFileName = "YujiSyuku-Regular.ttf",
+        jpCssFamily = "YujiSyuku",
     ),
     GO_DIG_A_NI_GO(
         koreanName = "나눔손글씨 고딕 아니고 고딩",
         fileName = "NanumGoDigANiGoGoDing.ttf",
         cssFamily = "NanumGoDigANiGoGoDing",
+        jpFileName = "YuseiMagic-Regular.ttf",
+        jpCssFamily = "YuseiMagic",
     ),
     BA_REUN_JEONG_SIN(
         koreanName = "나눔손글씨 바른정신",
         fileName = "NanumBaReunJeongSin.ttf",
         cssFamily = "NanumBaReunJeongSin",
-    ),
+        jpFileName = "KiwiMaru-Medium.ttf",
+        jpCssFamily = "KiwiMaru",
+    );
+
+    fun cssFontStack(): String = "'$cssFamily', '$jpCssFamily', 'PretendardJP', sans-serif"
 }
 
 @Serializable

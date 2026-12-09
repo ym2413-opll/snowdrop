@@ -67,6 +67,14 @@
         return lines;
     }
 
+    function buildCardFontSpec(weight, sizePx, card) {
+        var spec = weight + ' ' + sizePx + 'px "' + card.fontFamily + '"';
+        if (card.jpFontFamily) {
+            spec += ', "' + card.jpFontFamily + '"';
+        }
+        return spec + ', "PretendardJP", sans-serif';
+    }
+
     function preloadFonts(cards) {
         if (!document.fonts || typeof document.fonts.load !== 'function') {
             return Promise.resolve();
@@ -82,6 +90,12 @@
                 seen[fam] = true;
                 loads.push(document.fonts.load('700 24px "' + fam + '"').catch(function () {}));
                 loads.push(document.fonts.load('400 24px "' + fam + '"').catch(function () {}));
+            }
+            var jpFam = cards[i].jpFontFamily;
+            if (jpFam && !seen[jpFam]) {
+                seen[jpFam] = true;
+                loads.push(document.fonts.load('700 24px "' + jpFam + '"').catch(function () {}));
+                loads.push(document.fonts.load('400 24px "' + jpFam + '"').catch(function () {}));
             }
         }
         return Promise.all(loads).then(function () {
@@ -356,7 +370,7 @@
             var bodyLineHeight = isReply ? 32 : 35;
             var headerFontSize = isReply ? 18 : 20;
             var footerFontSize = isReply ? 17 : 19;
-            var fontSpec = '700 ' + bodyFontSize + 'px "' + card.fontFamily + '", "PretendardJP", sans-serif';
+            var fontSpec = buildCardFontSpec(700, bodyFontSize, card);
 
             var yInside = cardPadTop;
             var quoteLines = [];
@@ -716,7 +730,7 @@
 
             // Header
             ctx.fillStyle = c.accentHex;
-            ctx.font = '700 ' + item.headerFontSize + 'px "' + c.fontFamily + '", "PretendardJP", sans-serif';
+            ctx.font = buildCardFontSpec(700, item.headerFontSize, c);
             ctx.textBaseline = 'top';
             ctx.textAlign = 'left';
             ctx.fillText(c.header || '', tx, ty);
@@ -724,7 +738,7 @@
 
             // Body
             ctx.fillStyle = c.textHex;
-            ctx.font = '700 ' + item.bodyFontSize + 'px "' + c.fontFamily + '", "PretendardJP", sans-serif';
+            ctx.font = buildCardFontSpec(700, item.bodyFontSize, c);
             ctx.textBaseline = 'top';
             ctx.textAlign = 'left';
             for (var b = 0; b < item.bodyLines.length; b++) {
@@ -742,7 +756,7 @@
 
             if (c.footerRight) {
                 ctx.fillStyle = c.accentHex;
-                ctx.font = '700 ' + item.footerFontSize + 'px "' + c.fontFamily + '", "PretendardJP", sans-serif';
+                ctx.font = buildCardFontSpec(700, item.footerFontSize, c);
                 ctx.textBaseline = 'middle';
                 ctx.textAlign = 'right';
                 ctx.fillText(c.footerRight, x + w - cardPadX, ty + item.footerFontSize * 0.5);

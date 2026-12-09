@@ -25,6 +25,7 @@ private data class ExportCardPayload(
     val accentHex: String,
     val isLight: Boolean,
     val fontFamily: String,
+    val jpFontFamily: String = "",
     val isReply: Boolean = false,
     val quoteHeader: String? = null,
 )
@@ -124,6 +125,7 @@ object PaperImageExporter {
             accentHex = formatRgbHex(paperDesign.accentHex),
             isLight = isLight,
             fontFamily = font.cssFamily,
+            jpFontFamily = font.jpCssFamily,
             isReply = false,
         )
     }
@@ -141,6 +143,7 @@ object PaperImageExporter {
             accentHex = formatRgbHex(paperDesign.accentHex),
             isLight = isLight,
             fontFamily = font.cssFamily,
+            jpFontFamily = font.jpCssFamily,
             isReply = isReply,
             quoteHeader = quoteHeader,
         )

@@ -54,6 +54,11 @@ fun NoteEditorModal(
     }
 
     val previewFontFamily = FontLoader.rememberHandwritingFontFamily(selectedFont)
+    val headerPreviewText = "${formatHonorific(recipientName)}에게"
+    val previewJpFallback = FontLoader.rememberJpFallbackFontFamily(
+        font = selectedFont,
+        needed = FontLoader.containsJapaneseOrCjk(headerPreviewText),
+    )
     val isLightPaper = selectedDesign == PaperDesign.WARM_CREAM || selectedDesign == PaperDesign.FROST_BLUE
     var scrollViewportBounds by remember { mutableStateOf<Rect?>(null) }
 
@@ -178,7 +183,7 @@ fun NoteEditorModal(
                         seedKey = "editor-${selectedDesign.name}",
                     ) {
                         Text(
-                            text = "${formatHonorific(recipientName)}에게",
+                            text = FontLoader.buildHandwritingText(headerPreviewText, previewJpFallback),
                             color = Color(selectedDesign.accentHex),
                             fontFamily = previewFontFamily,
                             fontSize = if (isCompact) 18.sp else 20.sp,
@@ -190,7 +195,7 @@ fun NoteEditorModal(
                             onValueChange = { content = it },
                             placeholder = "내용을 적어 주세요",
                             textColorCss = selectedDesign.textHex.toCssHex(),
-                            fontFamilyCss = "'${selectedFont.cssFamily}', sans-serif",
+                            fontFamilyCss = selectedFont.cssFontStack(),
                             fontSizePx = if (isCompact) 21 else 25,
                             paddingPx = 4,
                             lightBackground = isLightPaper,

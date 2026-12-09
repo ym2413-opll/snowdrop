@@ -288,7 +288,7 @@ fun HtmlTextArea(
     modifier: Modifier = Modifier,
     placeholder: String = "",
     textColorCss: String = "#F4F8FF",
-    fontFamilyCss: String = "'NanumGomSinCe', sans-serif",
+    fontFamilyCss: String = "'NanumGomSinCe', 'HachiMaruPop', 'PretendardJP', sans-serif",
     fontSizePx: Int = 24,
     paddingPx: Int = 14,
     lightBackground: Boolean = false,

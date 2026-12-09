@@ -66,6 +66,13 @@ fun ReplyEditorModal(
     } else {
         formatHonorific(note.authorDisplayName!!)
     }
+    val headerPreviewText = "${targetLabel}에게"
+    val footerPreviewText = formatHonorific(currentUserName)
+    val previewJpFallback = FontLoader.rememberJpFallbackFontFamily(
+        font = selectedFont,
+        needed = FontLoader.containsJapaneseOrCjk(headerPreviewText) ||
+            FontLoader.containsJapaneseOrCjk(footerPreviewText),
+    )
     val modalTitle = if (existingReply != null) {
         "${targetLabel}에게 답장 수정"
     } else {
@@ -212,7 +219,7 @@ fun ReplyEditorModal(
                         seedKey = "reply-editor-${selectedDesign.name}",
                     ) {
                         Text(
-                            text = "${targetLabel}에게",
+                            text = FontLoader.buildHandwritingText(headerPreviewText, previewJpFallback),
                             color = Color(selectedDesign.accentHex),
                             fontFamily = previewFontFamily,
                             fontSize = if (isCompact) 18.sp else 20.sp,
@@ -224,7 +231,7 @@ fun ReplyEditorModal(
                             onValueChange = { content = it },
                             placeholder = "답장을 적어 주세요",
                             textColorCss = selectedDesign.textHex.toReplyCssHex(),
-                            fontFamilyCss = "'${selectedFont.cssFamily}', sans-serif",
+                            fontFamilyCss = selectedFont.cssFontStack(),
                             fontSizePx = if (isCompact) 21 else 25,
                             paddingPx = 4,
                             lightBackground = isLightPaper,
@@ -235,7 +242,7 @@ fun ReplyEditorModal(
                         )
 
                         Text(
-                            text = formatHonorific(currentUserName),
+                            text = FontLoader.buildHandwritingText(footerPreviewText, previewJpFallback),
                             color = Color(selectedDesign.accentHex),
                             fontFamily = previewFontFamily,
                             fontSize = if (isCompact) 16.sp else 18.sp,

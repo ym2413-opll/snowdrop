@@ -405,11 +405,10 @@ class ServerApiTest {
         // Start before Dec 25 09:00 KST (2026-12-24 23:30 UTC == 2026-12-25 08:30 KST)
         val clock = MutableClock(Instant.parse("2026-12-24T23:30:00Z"))
         val db = Database("jdbc:sqlite::memory:")
-        val baFile = listOf(File(".people/ba.txt"), File("../.people/ba.txt")).first { it.isFile }
         val service = SnowdropService(
             db = db,
             timeService = ServerTimeService(clock),
-            bgmConfig = BgmConfig.fromFile(baFile),
+            bgmConfig = loadTestBgmConfig(),
         )
         val adminCreds = service.ensureInitialAdmin(
             configuredLoginId = null,
@@ -585,11 +584,10 @@ class ServerApiTest {
     @Test
     fun `admin password reset revokes sessions, clears rate limit, and forces password change for normal users`() = testApplication {
         val db = Database("jdbc:sqlite::memory:")
-        val baFile = listOf(File(".people/ba.txt"), File("../.people/ba.txt")).first { it.isFile }
         val service = SnowdropService(
             db = db,
             timeService = ServerTimeService(MutableClock(Instant.parse("2026-12-24T23:30:00Z"))),
-            bgmConfig = BgmConfig.fromFile(baFile),
+            bgmConfig = loadTestBgmConfig(),
             rateLimiter = LoginRateLimiter(
                 maxIpAttemptsPerMinute = 50,
                 maxLoginIdFailuresPerWindow = 4,
@@ -705,11 +703,10 @@ class ServerApiTest {
     @Test
     fun `security controls enforce password change, cache headers, HSTS, forwarded IP rate limits, origin check, and password length`() = testApplication {
         val db = Database("jdbc:sqlite::memory:")
-        val baFile = listOf(File(".people/ba.txt"), File("../.people/ba.txt")).first { it.isFile }
         val service = SnowdropService(
             db = db,
             timeService = ServerTimeService(MutableClock(Instant.parse("2026-12-24T23:30:00Z"))),
-            bgmConfig = BgmConfig.fromFile(baFile),
+            bgmConfig = loadTestBgmConfig(),
             rateLimiter = LoginRateLimiter(
                 maxIpAttemptsPerMinute = 2,
                 maxLoginIdFailuresPerWindow = 50,
@@ -841,8 +838,7 @@ class ServerApiTest {
         val clock = MutableClock(Instant.parse("2026-12-24T23:30:00Z"))
         val db = Database("jdbc:sqlite::memory:")
         val timeService = ServerTimeService(clock)
-        val baFile = listOf(File(".people/ba.txt"), File("../.people/ba.txt")).first { it.isFile }
-        val service = SnowdropService(db, timeService, BgmConfig.fromFile(baFile), LoginRateLimiter(50, 10))
+        val service = SnowdropService(db, timeService, loadTestBgmConfig(), LoginRateLimiter(50, 10))
         val adminCreds = service.ensureInitialAdmin(null, null, null)!!
 
         application {
