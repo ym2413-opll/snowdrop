@@ -30,6 +30,7 @@ import snowdrop.shared.model.*
 import snowdrop.web.api.ApiClient
 import snowdrop.web.audio.BgmPlayer
 import snowdrop.web.font.FontLoader
+import snowdrop.web.notification.BrowserNotifier
 import kotlin.time.TimeSource
 
 private sealed interface ActiveModal {
@@ -95,20 +96,15 @@ fun App() {
     var loginError by remember { mutableStateOf<String?>(null) }
     var isBootstrapping by remember { mutableStateOf(true) }
     var isBgmMuted by remember { mutableStateOf(BgmPlayer.isMuted()) }
+    var replyNotifications by remember { mutableStateOf<List<ReplyNotificationDto>>(emptyList()) }
+    var notifPermission by remember { mutableStateOf(BrowserNotifier.permissionState()) }
+    val shownBrowserNotifIds = remember { mutableSetOf<String>() }
 
     fun applyStatus(status: ServerStatusDto) {
         serverStatus = status
         syncServerMillis = status.serverEpochMillis
         syncMark = TimeSource.Monotonic.markNow()
         displayServerMillis = status.serverEpochMillis
-    }
-
-    suspend fun refreshAuthenticatedData() {
-        runCatching { ApiClient.getStatus() }.onSuccess(::applyStatus)
-        if (currentUser != null) {
-            runCatching { ApiClient.getMe() }.onSuccess { currentUser = it }
-            runCatching { ApiClient.listRecipients() }.onSuccess { recipients = it }
-        }
     }
 
     suspend fun openRecipientModal(recipient: RecipientDto) {
@@ -131,6 +127,55 @@ fun App() {
         modalLoading = false
     }
 
+    suspend fun deliverBrowserNotifications(items: List<ReplyNotificationDto>): List<ReplyNotificationDto> {
+        notifPermission = BrowserNotifier.permissionState()
+        if (notifPermission != "granted") {
+            return items
+        }
+        val remaining = mutableListOf<ReplyNotificationDto>()
+        for (item in items) {
+            if (!shownBrowserNotifIds.add(item.id)) {
+                continue
+            }
+            val shown = BrowserNotifier.showReplyNotification(
+                title = "ローリングペーパー",
+                body = "${formatHonorific(item.senderDisplayName)}의 답장이 도착했어요.",
+                tag = "snowdrop-reply-${item.id}",
+                onClick = { scope.launch { openMyNotesModal() } },
+            )
+            if (shown) {
+                runCatching { ApiClient.markReplyNotificationRead(item.id) }
+            } else {
+                shownBrowserNotifIds.remove(item.id)
+                remaining.add(item)
+            }
+        }
+        return remaining
+    }
+
+    suspend fun refreshNotificationsIfEnabled(user: UserInfoDto?) {
+        notifPermission = BrowserNotifier.permissionState()
+        if (user != null && user.earlyUnlockReplies && user.notifyOnReply) {
+            runCatching { ApiClient.listReplyNotifications() }
+                .onSuccess { fetched ->
+                    replyNotifications = deliverBrowserNotifications(fetched)
+                }
+        } else {
+            replyNotifications = emptyList()
+        }
+    }
+
+    suspend fun refreshAuthenticatedData() {
+        runCatching { ApiClient.getStatus() }.onSuccess(::applyStatus)
+        if (currentUser != null) {
+            runCatching { ApiClient.getMe() }.onSuccess {
+                currentUser = it
+                refreshNotificationsIfEnabled(it)
+            }
+            runCatching { ApiClient.listRecipients() }.onSuccess { recipients = it }
+        }
+    }
+
     // Bootstrap Pretendard JP UI font + default handwriting font + session cookie + status before revealing UI
     LaunchedEffect(Unit) {
         coroutineScope {
@@ -149,6 +194,7 @@ fun App() {
                     activeModal = ActiveModal.ChangePassword(isFirstLoginPrompt = true)
                 } else {
                     runCatching { ApiClient.listRecipients() }.onSuccess { recipients = it }
+                    refreshNotificationsIfEnabled(user)
                 }
             }
         }
@@ -183,7 +229,10 @@ fun App() {
                     secondsSinceSync = 0
                     runCatching { ApiClient.getStatus() }.onSuccess(::applyStatus)
                     if (currentUser != null) {
-                        runCatching { ApiClient.getMe() }.onSuccess { currentUser = it }
+                        runCatching { ApiClient.getMe() }.onSuccess { updated ->
+                            currentUser = updated
+                            refreshNotificationsIfEnabled(updated)
+                        }
                     }
                 }
             }
@@ -291,6 +340,21 @@ fun App() {
                     ) {
                         Text("내 편지", color = Color(0xFFCDE2FA), fontSize = 12.sp)
                     }
+                    if (user.earlyUnlockReplies && user.notifyOnReply && notifPermission == "default") {
+                        TextButton(
+                            onClick = {
+                                scope.launch {
+                                    notifPermission = BrowserNotifier.requestPermission()
+                                    if (notifPermission == "granted" && replyNotifications.isNotEmpty()) {
+                                        replyNotifications = deliverBrowserNotifications(replyNotifications)
+                                    }
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        ) {
+                            Text("알림 허용", color = Color(0xFFFFDF80), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
                     if (user.isAdmin) {
                         Button(
                             onClick = { activeModal = ActiveModal.Admin },
@@ -307,6 +371,8 @@ fun App() {
                                 ApiClient.logout()
                                 currentUser = null
                                 recipients = emptyList()
+                                replyNotifications = emptyList()
+                                shownBrowserNotifIds.clear()
                                 activeModal = ActiveModal.None
                             }
                         },
@@ -428,10 +494,12 @@ fun App() {
                                     applyStatus(res.status)
                                     if (!res.user.isAdmin && res.user.mustChangePassword) {
                                         recipients = emptyList()
+                                        replyNotifications = emptyList()
                                         modalError = null
                                         activeModal = ActiveModal.ChangePassword(isFirstLoginPrompt = true)
                                     } else {
                                         recipients = ApiClient.listRecipients()
+                                        refreshNotificationsIfEnabled(res.user)
                                     }
                                 }
                                 .onFailure { err ->
@@ -441,6 +509,71 @@ fun App() {
                         }
                     },
                 )
+            }
+
+            if (replyNotifications.isNotEmpty() && currentUser != null && activeModal == ActiveModal.None) {
+                val first = replyNotifications.first()
+                val extra = if (replyNotifications.size > 1) " (외 ${replyNotifications.size - 1}건)" else ""
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(horizontal = 16.dp, vertical = 20.dp)
+                        .widthIn(max = 460.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Color(0xF0152B4F))
+                        .border(1.dp, Color(0x99FFDF80), RoundedCornerShape(16.dp))
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "${formatHonorific(first.senderDisplayName)}의 답장이 도착했어요$extra",
+                        color = Color(0xFFFFF5D4),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (notifPermission == "default") {
+                            TextButton(
+                                onClick = {
+                                    scope.launch {
+                                        notifPermission = BrowserNotifier.requestPermission()
+                                        if (notifPermission == "granted" && replyNotifications.isNotEmpty()) {
+                                            replyNotifications = deliverBrowserNotifications(replyNotifications)
+                                        }
+                                    }
+                                },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            ) {
+                                Text("알림 허용", color = Color(0xFFA7E3FF), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                        TextButton(
+                            onClick = {
+                                scope.launch {
+                                    runCatching { ApiClient.markAllReplyNotificationsRead() }
+                                    replyNotifications = emptyList()
+                                    openMyNotesModal()
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        ) {
+                            Text("확인", color = Color(0xFFFFDF80), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                        TextButton(
+                            onClick = {
+                                scope.launch {
+                                    runCatching { ApiClient.markAllReplyNotificationsRead() }
+                                    replyNotifications = emptyList()
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        ) {
+                            Text("닫기", color = Color(0xFFCDE0F7), fontSize = 12.sp)
+                        }
+                    }
+                }
             }
 
             // Topmost active modal
@@ -488,12 +621,42 @@ fun App() {
                                 returnToMyNotes = false,
                             )
                         },
+                        onDeleteNote = { note ->
+                            scope.launch {
+                                modalLoading = true
+                                modalError = null
+                                runCatching { ApiClient.deleteNote(note.id) }
+                                    .onSuccess {
+                                        refreshAuthenticatedData()
+                                        openRecipientModal(modal.recipient)
+                                    }
+                                    .onFailure { err ->
+                                        modalError = err.message ?: "삭제하지 못했어요."
+                                        modalLoading = false
+                                    }
+                            }
+                        },
                         onReplyNote = { note ->
                             modalError = null
                             activeModal = ActiveModal.ReplyEditor(
                                 note = note,
                                 returnToRecipient = modal.recipient,
                             )
+                        },
+                        onDeleteReply = { note ->
+                            scope.launch {
+                                modalLoading = true
+                                modalError = null
+                                runCatching { ApiClient.deleteReply(note.id) }
+                                    .onSuccess {
+                                        refreshAuthenticatedData()
+                                        openRecipientModal(modal.recipient)
+                                    }
+                                    .onFailure { err ->
+                                        modalError = err.message ?: "삭제하지 못했어요."
+                                        modalLoading = false
+                                    }
+                            }
                         },
                         onClose = { activeModal = ActiveModal.None },
                     )
@@ -532,6 +695,27 @@ fun App() {
                                 }.onFailure { err ->
                                     modalError = err.message ?: "저장하지 못했어요."
                                     modalLoading = false
+                                }
+                            }
+                        },
+                        onDelete = modal.editingNote?.let { targetNote ->
+                            {
+                                scope.launch {
+                                    modalLoading = true
+                                    modalError = null
+                                    runCatching { ApiClient.deleteNote(targetNote.id) }
+                                        .onSuccess {
+                                            refreshAuthenticatedData()
+                                            when {
+                                                modal.returnToRecipient != null -> openRecipientModal(modal.returnToRecipient)
+                                                modal.returnToMyNotes -> openMyNotesModal()
+                                                else -> activeModal = ActiveModal.None
+                                            }
+                                        }
+                                        .onFailure { err ->
+                                            modalError = err.message ?: "삭제하지 못했어요."
+                                            modalLoading = false
+                                        }
                                 }
                             }
                         },
@@ -622,6 +806,21 @@ fun App() {
                                 returnToRecipient = null,
                                 returnToMyNotes = true,
                             )
+                        },
+                        onDeleteNote = { note ->
+                            scope.launch {
+                                modalLoading = true
+                                modalError = null
+                                runCatching { ApiClient.deleteNote(note.id) }
+                                    .onSuccess {
+                                        refreshAuthenticatedData()
+                                        openMyNotesModal()
+                                    }
+                                    .onFailure { err ->
+                                        modalError = err.message ?: "삭제하지 못했어요."
+                                        modalLoading = false
+                                    }
+                            }
                         },
                         onClose = { activeModal = ActiveModal.None },
                     )

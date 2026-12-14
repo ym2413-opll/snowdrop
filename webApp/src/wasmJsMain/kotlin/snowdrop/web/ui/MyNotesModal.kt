@@ -29,6 +29,7 @@ fun MyNotesModal(
     isReplyUnlocked: Boolean,
     isWritingLocked: Boolean,
     onEditNote: (NoteDto) -> Unit,
+    onDeleteNote: (NoteDto) -> Unit,
     onClose: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -99,12 +100,7 @@ fun MyNotesModal(
                 Text(exportStatus!!, color = Color(0xFFA7E3FF), fontSize = 12.sp)
             }
 
-            val scope = rememberCoroutineScope()
-    var exportStatus by remember { mutableStateOf<String?>(null) }
-    var isExporting by remember { mutableStateOf(false) }
-    val hasReplies = notes.any { it.reply != null }
-
-    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 when {
                     isLoading -> {
                         Text(
@@ -131,6 +127,7 @@ fun MyNotesModal(
                                     note = note,
                                     canEdit = !isNoteRecipientUnlocked(note) && !isWritingLocked,
                                     onEditClick = { onEditNote(note) },
+                                    onDeleteClick = { onDeleteNote(note) },
                                     isReplyUnlocked = isReplyUnlocked,
                                     canSaveNoteImage = false,
                                     canSaveReplyImage = isReplyUnlocked && !isExporting,

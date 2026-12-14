@@ -15,11 +15,19 @@ class SnowdropService(
     private val timeService: ServerTimeService = ServerTimeService(),
     private val bgmConfig: BgmConfig = BgmConfig.loadDefault(),
     private val rateLimiter: LoginRateLimiter = LoginRateLimiter(),
+    moderationEvaluator: ModerationEvaluator? = null,
 ) {
+
+    val moderationRunner: ModerationRunner = ModerationRunner(
+        db = db,
+        timeService = timeService,
+        evaluator = moderationEvaluator ?: GeminiModerationEvaluator.fromDatabase(db),
+    )
 
     companion object {
         const val MAX_NOTES_PER_AUTHOR_PER_RECIPIENT = 20
         const val MAX_NOTES_PER_RECIPIENT = 4096
+        private val GEMINI_MODEL_REGEX = Regex("^[A-Za-z0-9._-]{1,80}$")
     }
 
     data class AuthSession(
@@ -130,12 +138,14 @@ class SnowdropService(
                 val mustChangePassword: Boolean,
                 val earlyUnlockNotes: Boolean,
                 val earlyUnlockReplies: Boolean,
+                val notifyOnReply: Boolean,
             )
 
             val userRow = conn.prepareStatement(
                 """
                 SELECT id, login_id, display_name, password_hash, password_salt,
-                       is_admin, must_change_password, early_unlock_notes, early_unlock_replies
+                       is_admin, must_change_password, early_unlock_notes, early_unlock_replies,
+                       notify_on_reply
                 FROM users WHERE login_id = ?
                 """.trimIndent(),
             ).use { ps ->
@@ -152,6 +162,7 @@ class SnowdropService(
                         mustChangePassword = rs.getInt("must_change_password") == 1,
                         earlyUnlockNotes = rs.getInt("early_unlock_notes") == 1,
                         earlyUnlockReplies = rs.getInt("early_unlock_replies") == 1,
+                        notifyOnReply = rs.getInt("notify_on_reply") == 1,
                     )
                 }
             }
@@ -206,6 +217,7 @@ class SnowdropService(
                         mustChangePassword = userRow.mustChangePassword,
                         earlyUnlockNotes = userRow.earlyUnlockNotes,
                         earlyUnlockReplies = userRow.earlyUnlockReplies,
+                        notifyOnReply = userRow.notifyOnReply,
                     ),
                     status = status,
                 ),
@@ -233,7 +245,7 @@ class SnowdropService(
                 """
                 SELECT s.id AS session_id, s.expires_at,
                        u.id AS user_id, u.login_id, u.display_name, u.is_admin, u.must_change_password,
-                       u.early_unlock_notes, u.early_unlock_replies
+                       u.early_unlock_notes, u.early_unlock_replies, u.notify_on_reply
                 FROM sessions s
                 JOIN users u ON u.id = s.user_id
                 WHERE s.token_hash = ?
@@ -253,6 +265,7 @@ class SnowdropService(
                             mustChangePassword = rs.getInt("must_change_password") == 1,
                             earlyUnlockNotes = rs.getInt("early_unlock_notes") == 1,
                             earlyUnlockReplies = rs.getInt("early_unlock_replies") == 1,
+                            notifyOnReply = rs.getInt("notify_on_reply") == 1,
                         ),
                     )
                 }
@@ -349,7 +362,7 @@ class SnowdropService(
             conn.prepareStatement(
                 """
                 SELECT r.id, r.user_id, u.display_name, r.created_at,
-                       (SELECT COUNT(*) FROM notes n WHERE n.recipient_id = r.id) AS total_count,
+                       (SELECT COUNT(*) FROM notes n WHERE n.recipient_id = r.id AND (n.moderation_status != 'FLAGGED' OR n.author_user_id = ?)) AS total_count,
                        (SELECT COUNT(*) FROM notes n WHERE n.recipient_id = r.id AND n.author_user_id = ?) AS my_count
                 FROM recipients r
                 JOIN users u ON u.id = r.user_id
@@ -357,6 +370,7 @@ class SnowdropService(
                 """.trimIndent(),
             ).use { ps ->
                 ps.setString(1, currentUser.id)
+                ps.setString(2, currentUser.id)
                 ps.executeQuery().use { rs ->
                     val list = mutableListOf<RecipientDto>()
                     while (rs.next()) {
@@ -400,6 +414,7 @@ class SnowdropService(
                        rep.id AS reply_id, rep.author_user_id AS reply_author_user_id,
                        repu.display_name AS reply_author_name, rep.content AS reply_content,
                        rep.paper_design AS reply_paper_design, rep.font AS reply_font,
+                       rep.moderation_status AS reply_moderation_status,
                        rep.created_at AS reply_created_at, rep.updated_at AS reply_updated_at
                 FROM notes n
                 JOIN recipients r ON r.id = n.recipient_id
@@ -407,7 +422,7 @@ class SnowdropService(
                 JOIN users au ON au.id = n.author_user_id
                 LEFT JOIN replies rep ON rep.note_id = n.id
                 LEFT JOIN users repu ON repu.id = rep.author_user_id
-                WHERE n.recipient_id = ?
+                WHERE n.recipient_id = ? AND (n.moderation_status != 'FLAGGED' OR n.author_user_id = ?)
                 ORDER BY n.created_at ASC
                 """.trimIndent()
             } else {
@@ -418,6 +433,7 @@ class SnowdropService(
                        rep.id AS reply_id, rep.author_user_id AS reply_author_user_id,
                        repu.display_name AS reply_author_name, rep.content AS reply_content,
                        rep.paper_design AS reply_paper_design, rep.font AS reply_font,
+                       rep.moderation_status AS reply_moderation_status,
                        rep.created_at AS reply_created_at, rep.updated_at AS reply_updated_at
                 FROM notes n
                 JOIN recipients r ON r.id = n.recipient_id
@@ -432,9 +448,7 @@ class SnowdropService(
 
             conn.prepareStatement(sql).use { ps ->
                 ps.setString(1, recipientId)
-                if (!unlocked) {
-                    ps.setString(2, currentUser.id)
-                }
+                ps.setString(2, currentUser.id)
                 ps.executeQuery().use { rs ->
                     val list = mutableListOf<NoteDto>()
                     while (rs.next()) {
@@ -477,6 +491,7 @@ class SnowdropService(
                        rep.id AS reply_id, rep.author_user_id AS reply_author_user_id,
                        repu.display_name AS reply_author_name, rep.content AS reply_content,
                        rep.paper_design AS reply_paper_design, rep.font AS reply_font,
+                       rep.moderation_status AS reply_moderation_status,
                        rep.created_at AS reply_created_at, rep.updated_at AS reply_updated_at
                 FROM notes n
                 JOIN recipients r ON r.id = n.recipient_id
@@ -655,7 +670,8 @@ class SnowdropService(
             conn.prepareStatement(
                 """
                 UPDATE notes
-                SET content = ?, is_anonymous = ?, paper_design = ?, font = ?, updated_at = ?
+                SET content = ?, is_anonymous = ?, paper_design = ?, font = ?,
+                    moderation_status = 'PENDING', moderation_reason = NULL, moderated_at = NULL, updated_at = ?
                 WHERE id = ?
                 """.trimIndent(),
             ).use { ps ->
@@ -684,15 +700,18 @@ class SnowdropService(
         }
     }
 
-    fun upsertReply(noteId: String, currentUser: UserInfoDto, req: UpsertReplyRequest): ReplyDto {
-        val cleanContent = validateNoteContent(req.content)
-
-        return db.inTransaction { conn ->
+    fun deleteNote(noteId: String, currentUser: UserInfoDto) {
+        db.inTransaction { conn ->
             val settings = readSettings(conn)
 
-            val recipientUserId = conn.prepareStatement(
+            data class ExistingRow(
+                val recipientUserId: String,
+                val authorUserId: String,
+            )
+
+            val existing = conn.prepareStatement(
                 """
-                SELECT r.user_id AS recipient_user_id
+                SELECT r.user_id AS recipient_user_id, n.author_user_id
                 FROM notes n
                 JOIN recipients r ON r.id = n.recipient_id
                 WHERE n.id = ?
@@ -700,13 +719,67 @@ class SnowdropService(
             ).use { ps ->
                 ps.setString(1, noteId)
                 ps.executeQuery().use { rs ->
-                    if (!rs.next()) null else rs.getString("recipient_user_id")
+                    if (!rs.next()) null
+                    else ExistingRow(
+                        recipientUserId = rs.getString("recipient_user_id"),
+                        authorUserId = rs.getString("author_user_id"),
+                    )
+                }
+            } ?: throw ApiException(HttpStatusCode.NotFound, "삭제할 편지를 찾지 못했어요.")
+
+            ensureWritable(settings, currentUser, existing.recipientUserId)
+
+            if (existing.authorUserId != currentUser.id) {
+                throw ApiException(HttpStatusCode.Forbidden, "본인이 쓴 편지만 삭제할 수 있어요.")
+            }
+
+            conn.prepareStatement("DELETE FROM notes WHERE id = ?").use { ps ->
+                ps.setString(1, noteId)
+                ps.executeUpdate()
+            }
+        }
+    }
+
+    fun upsertReply(noteId: String, currentUser: UserInfoDto, req: UpsertReplyRequest): ReplyDto {
+        val cleanContent = validateNoteContent(req.content)
+
+        data class SaveReplyResult(
+            val dto: ReplyDto,
+            val notifyUserId: String?,
+        )
+
+        val saved = db.inTransaction { conn ->
+            val settings = readSettings(conn)
+
+            data class NoteMeta(
+                val recipientUserId: String,
+                val noteAuthorUserId: String,
+                val notifyTarget: Boolean,
+            )
+            val meta = conn.prepareStatement(
+                """
+                SELECT r.user_id AS recipient_user_id, n.author_user_id AS note_author_user_id,
+                       au.early_unlock_replies AS author_early_replies, au.notify_on_reply AS author_notify
+                FROM notes n
+                JOIN recipients r ON r.id = n.recipient_id
+                JOIN users au ON au.id = n.author_user_id
+                WHERE n.id = ?
+                """.trimIndent(),
+            ).use { ps ->
+                ps.setString(1, noteId)
+                ps.executeQuery().use { rs ->
+                    if (!rs.next()) null
+                    else NoteMeta(
+                        recipientUserId = rs.getString("recipient_user_id"),
+                        noteAuthorUserId = rs.getString("note_author_user_id"),
+                        notifyTarget = rs.getInt("author_early_replies") == 1 && rs.getInt("author_notify") == 1,
+                    )
                 }
             } ?: throw ApiException(HttpStatusCode.NotFound, "답장할 편지를 찾지 못했어요.")
 
-            ensureReplyWritable(settings, currentUser, recipientUserId)
+            ensureReplyWritable(settings, currentUser, meta.recipientUserId)
 
-            if (recipientUserId != currentUser.id) {
+            if (meta.recipientUserId != currentUser.id) {
                 throw ApiException(HttpStatusCode.Forbidden, "본인이 받은 편지에만 답장할 수 있어요.")
             }
 
@@ -730,7 +803,8 @@ class SnowdropService(
                 conn.prepareStatement(
                     """
                     UPDATE replies
-                    SET content = ?, paper_design = ?, font = ?, updated_at = ?
+                    SET content = ?, paper_design = ?, font = ?,
+                        moderation_status = 'PENDING', moderation_reason = NULL, moderated_at = NULL, updated_at = ?
                     WHERE note_id = ?
                     """.trimIndent(),
                 ).use { ps ->
@@ -762,7 +836,7 @@ class SnowdropService(
                 }
             }
 
-            ReplyDto(
+            val dto = ReplyDto(
                 id = replyId,
                 noteId = noteId,
                 authorDisplayName = currentUser.displayName,
@@ -773,6 +847,87 @@ class SnowdropService(
                 createdAtMillis = createdAt,
                 updatedAtMillis = now,
             )
+            val notifyUserId = if (meta.notifyTarget && meta.noteAuthorUserId != currentUser.id) {
+                meta.noteAuthorUserId
+            } else {
+                null
+            }
+            SaveReplyResult(dto = dto, notifyUserId = notifyUserId)
+        }
+
+        if (saved.notifyUserId != null) {
+            val approved = moderationRunner.moderateSingleReply(saved.dto.id)
+            if (approved) {
+                upsertReplyNotification(
+                    userId = saved.notifyUserId,
+                    noteId = noteId,
+                    replyId = saved.dto.id,
+                    senderDisplayName = currentUser.displayName,
+                )
+            }
+        }
+
+        return saved.dto
+    }
+
+    fun listReplyNotifications(currentUser: UserInfoDto): List<ReplyNotificationDto> {
+        if (!currentUser.earlyUnlockReplies || !currentUser.notifyOnReply) return emptyList()
+        return db.withConnection { conn ->
+            conn.prepareStatement(
+                """
+                SELECT rn.id, rn.note_id, rn.reply_id, rn.sender_display_name, rn.created_at
+                FROM reply_notifications rn
+                JOIN replies rep ON rep.id = rn.reply_id
+                WHERE rn.user_id = ? AND rn.read_at IS NULL AND rep.moderation_status != 'FLAGGED'
+                ORDER BY rn.created_at DESC
+                """.trimIndent(),
+            ).use { ps ->
+                ps.setString(1, currentUser.id)
+                ps.executeQuery().use { rs ->
+                    val list = mutableListOf<ReplyNotificationDto>()
+                    while (rs.next()) {
+                        list.add(
+                            ReplyNotificationDto(
+                                id = rs.getString("id"),
+                                noteId = rs.getString("note_id"),
+                                replyId = rs.getString("reply_id"),
+                                senderDisplayName = rs.getString("sender_display_name"),
+                                createdAtMillis = rs.getLong("created_at"),
+                            ),
+                        )
+                    }
+                    list
+                }
+            }
+        }
+    }
+
+    fun markReplyNotificationRead(currentUser: UserInfoDto, notificationId: String) {
+        val cleanId = notificationId.trim()
+        if (cleanId.isEmpty()) return
+        val now = timeService.nowEpochMillis()
+        db.inTransaction { conn ->
+            conn.prepareStatement(
+                "UPDATE reply_notifications SET read_at = ? WHERE id = ? AND user_id = ?",
+            ).use { ps ->
+                ps.setLong(1, now)
+                ps.setString(2, cleanId)
+                ps.setString(3, currentUser.id)
+                ps.executeUpdate()
+            }
+        }
+    }
+
+    fun markAllReplyNotificationsRead(currentUser: UserInfoDto) {
+        val now = timeService.nowEpochMillis()
+        db.inTransaction { conn ->
+            conn.prepareStatement(
+                "UPDATE reply_notifications SET read_at = ? WHERE user_id = ? AND read_at IS NULL",
+            ).use { ps ->
+                ps.setLong(1, now)
+                ps.setString(2, currentUser.id)
+                ps.executeUpdate()
+            }
         }
     }
 
@@ -875,7 +1030,7 @@ class SnowdropService(
         return db.withConnection { conn ->
             conn.prepareStatement(
                 """
-                SELECT id, login_id, display_name, is_admin, created_at, early_unlock_notes, early_unlock_replies
+                SELECT id, login_id, display_name, is_admin, created_at, early_unlock_notes, early_unlock_replies, notify_on_reply
                 FROM users ORDER BY created_at ASC
                 """.trimIndent(),
             ).use { ps ->
@@ -891,6 +1046,7 @@ class SnowdropService(
                                 createdAtMillis = rs.getLong("created_at"),
                                 earlyUnlockNotes = rs.getInt("early_unlock_notes") == 1,
                                 earlyUnlockReplies = rs.getInt("early_unlock_replies") == 1,
+                                notifyOnReply = rs.getInt("notify_on_reply") == 1,
                             ),
                         )
                     }
@@ -910,14 +1066,20 @@ class SnowdropService(
         if (cleanTargetId.isEmpty()) {
             throw ApiException(HttpStatusCode.BadRequest, "대상 계정을 골라 주세요.")
         }
+        if (req.notifyOnReply && !req.earlyUnlockReplies) {
+            throw ApiException(HttpStatusCode.BadRequest, "답장 도착 시 알림을 켜려면 먼저 답장 조기 개방을 켜야 해요.")
+        }
+
+        val effectiveNotifyOnReply = req.earlyUnlockReplies && req.notifyOnReply
 
         return db.inTransaction { conn ->
             val updated = conn.prepareStatement(
-                "UPDATE users SET early_unlock_notes = ?, early_unlock_replies = ? WHERE id = ?",
+                "UPDATE users SET early_unlock_notes = ?, early_unlock_replies = ?, notify_on_reply = ? WHERE id = ?",
             ).use { ps ->
                 ps.setInt(1, if (req.earlyUnlockNotes) 1 else 0)
                 ps.setInt(2, if (req.earlyUnlockReplies) 1 else 0)
-                ps.setString(3, cleanTargetId)
+                ps.setInt(3, if (effectiveNotifyOnReply) 1 else 0)
+                ps.setString(4, cleanTargetId)
                 ps.executeUpdate()
             }
             if (updated == 0) {
@@ -926,7 +1088,7 @@ class SnowdropService(
 
             conn.prepareStatement(
                 """
-                SELECT id, login_id, display_name, is_admin, created_at, early_unlock_notes, early_unlock_replies
+                SELECT id, login_id, display_name, is_admin, created_at, early_unlock_notes, early_unlock_replies, notify_on_reply
                 FROM users WHERE id = ?
                 """.trimIndent(),
             ).use { ps ->
@@ -941,6 +1103,7 @@ class SnowdropService(
                         createdAtMillis = rs.getLong("created_at"),
                         earlyUnlockNotes = rs.getInt("early_unlock_notes") == 1,
                         earlyUnlockReplies = rs.getInt("early_unlock_replies") == 1,
+                        notifyOnReply = rs.getInt("notify_on_reply") == 1,
                     )
                 }
             }
@@ -1094,12 +1257,14 @@ class SnowdropService(
     fun listNotesAdmin(currentUser: UserInfoDto): List<AdminNoteDto> {
         requireAdmin(currentUser)
         return db.withConnection { conn ->
+            val list = mutableListOf<AdminNoteDto>()
             conn.prepareStatement(
                 """
                 SELECT n.id, n.recipient_id, ru.display_name AS recipient_name,
                        CASE WHEN n.is_anonymous = 1 THEN NULL ELSE au.login_id END AS author_login_id,
                        CASE WHEN n.is_anonymous = 1 THEN NULL ELSE au.display_name END AS author_name,
-                       n.is_anonymous, n.content, n.paper_design, n.font, n.updated_at
+                       n.is_anonymous, n.content, n.paper_design, n.font,
+                       n.moderation_status, n.moderation_reason, n.updated_at
                 FROM notes n
                 JOIN recipients r ON r.id = n.recipient_id
                 JOIN users ru ON ru.id = r.user_id
@@ -1108,7 +1273,6 @@ class SnowdropService(
                 """.trimIndent(),
             ).use { ps ->
                 ps.executeQuery().use { rs ->
-                    val list = mutableListOf<AdminNoteDto>()
                     while (rs.next()) {
                         val content = rs.getString("content")
                         val preview = if (content.length > 60) content.take(60) + "..." else content
@@ -1125,12 +1289,59 @@ class SnowdropService(
                                 paperDesign = parsePaperDesign(rs.getString("paper_design")),
                                 font = parseHandwritingFont(rs.getString("font")),
                                 updatedAtMillis = rs.getLong("updated_at"),
+                                isReply = false,
+                                parentNoteId = null,
+                                moderationStatus = rs.getString("moderation_status"),
+                                moderationReason = rs.getString("moderation_reason"),
                             ),
                         )
                     }
-                    list
                 }
             }
+
+            conn.prepareStatement(
+                """
+                SELECT rep.id, n.id AS parent_note_id, n.recipient_id, ru.display_name AS recipient_name,
+                       CASE WHEN n.is_anonymous = 1 THEN NULL ELSE au.login_id END AS author_login_id,
+                       CASE WHEN n.is_anonymous = 1 THEN NULL ELSE au.display_name END AS author_name,
+                       n.is_anonymous, rep.content, rep.paper_design, rep.font,
+                       rep.moderation_status, rep.moderation_reason, rep.updated_at
+                FROM replies rep
+                JOIN notes n ON n.id = rep.note_id
+                JOIN recipients r ON r.id = n.recipient_id
+                JOIN users ru ON ru.id = r.user_id
+                JOIN users au ON au.id = n.author_user_id
+                ORDER BY rep.updated_at DESC
+                """.trimIndent(),
+            ).use { ps ->
+                ps.executeQuery().use { rs ->
+                    while (rs.next()) {
+                        val content = rs.getString("content")
+                        val preview = if (content.length > 60) content.take(60) + "..." else content
+                        val isAnonymous = rs.getInt("is_anonymous") == 1
+                        list.add(
+                            AdminNoteDto(
+                                id = rs.getString("id"),
+                                recipientId = rs.getString("recipient_id"),
+                                recipientName = rs.getString("recipient_name"),
+                                authorLoginId = if (isAnonymous) null else rs.getString("author_login_id"),
+                                authorDisplayName = if (isAnonymous) null else rs.getString("author_name"),
+                                isAnonymous = isAnonymous,
+                                contentPreview = preview,
+                                paperDesign = parsePaperDesign(rs.getString("paper_design")),
+                                font = parseHandwritingFont(rs.getString("font")),
+                                updatedAtMillis = rs.getLong("updated_at"),
+                                isReply = true,
+                                parentNoteId = rs.getString("parent_note_id"),
+                                moderationStatus = rs.getString("moderation_status"),
+                                moderationReason = rs.getString("moderation_reason"),
+                            ),
+                        )
+                    }
+                }
+            }
+
+            list.sortedByDescending { it.updatedAtMillis }
         }
     }
 
@@ -1144,6 +1355,151 @@ class SnowdropService(
             if (deleted == 0) {
                 throw ApiException(HttpStatusCode.NotFound, "삭제할 편지를 찾지 못했어요.")
             }
+        }
+    }
+
+    fun deleteReplyAdmin(currentUser: UserInfoDto, replyId: String) {
+        requireAdmin(currentUser)
+        db.inTransaction { conn ->
+            val deleted = conn.prepareStatement("DELETE FROM replies WHERE id = ?").use { ps ->
+                ps.setString(1, replyId)
+                ps.executeUpdate()
+            }
+            if (deleted == 0) {
+                throw ApiException(HttpStatusCode.NotFound, "삭제할 답장을 찾지 못했어요.")
+            }
+        }
+    }
+
+    fun approveModeratedItemAdmin(currentUser: UserInfoDto, isReply: Boolean, id: String) {
+        requireAdmin(currentUser)
+        val cleanId = id.trim()
+        if (cleanId.isEmpty()) {
+            throw ApiException(HttpStatusCode.BadRequest, "대상을 찾지 못했어요.")
+        }
+        val now = timeService.nowEpochMillis()
+        var pendingReplyNotification: Triple<String, String, String>? = null
+        db.inTransaction { conn ->
+            val table = if (isReply) "replies" else "notes"
+            val updated = conn.prepareStatement(
+                "UPDATE $table SET moderation_status = 'APPROVED', moderation_reason = NULL, moderated_at = ? WHERE id = ?",
+            ).use { ps ->
+                ps.setLong(1, now)
+                ps.setString(2, cleanId)
+                ps.executeUpdate()
+            }
+            if (updated == 0) {
+                throw ApiException(HttpStatusCode.NotFound, "대상을 찾지 못했어요.")
+            }
+            if (isReply) {
+                conn.prepareStatement(
+                    """
+                    SELECT n.id AS note_id, n.author_user_id AS note_author_id,
+                           rep.author_user_id AS reply_author_id, repu.display_name AS reply_author_name,
+                           au.early_unlock_replies, au.notify_on_reply
+                    FROM replies rep
+                    JOIN notes n ON n.id = rep.note_id
+                    JOIN users au ON au.id = n.author_user_id
+                    JOIN users repu ON repu.id = rep.author_user_id
+                    WHERE rep.id = ?
+                    """.trimIndent(),
+                ).use { ps ->
+                    ps.setString(1, cleanId)
+                    ps.executeQuery().use { rs ->
+                        if (rs.next()) {
+                            val noteAuthorId = rs.getString("note_author_id")
+                            val replyAuthorId = rs.getString("reply_author_id")
+                            val shouldNotify = rs.getInt("early_unlock_replies") == 1 &&
+                                rs.getInt("notify_on_reply") == 1 &&
+                                noteAuthorId != replyAuthorId
+                            if (shouldNotify) {
+                                pendingReplyNotification = Triple(
+                                    noteAuthorId,
+                                    rs.getString("note_id"),
+                                    rs.getString("reply_author_name"),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        val notif = pendingReplyNotification
+        if (notif != null) {
+            upsertReplyNotification(
+                userId = notif.first,
+                noteId = notif.second,
+                replyId = cleanId,
+                senderDisplayName = notif.third,
+            )
+        }
+    }
+
+    fun runModerationNowAdmin(currentUser: UserInfoDto): ModerationRunResultDto {
+        requireAdmin(currentUser)
+        return moderationRunner.moderatePendingItems()
+    }
+
+    fun getModerationSettingsAdmin(currentUser: UserInfoDto): AdminModerationSettingsDto {
+        requireAdmin(currentUser)
+        return db.withConnection { conn ->
+            readModerationSettingsDto(conn)
+        }
+    }
+
+    fun updateModerationSettingsAdmin(
+        currentUser: UserInfoDto,
+        req: UpdateModerationSettingsRequest,
+    ): AdminModerationSettingsDto {
+        requireAdmin(currentUser)
+        val cleanModel = req.model.trim()
+        if (cleanModel.isEmpty() || !GEMINI_MODEL_REGEX.matches(cleanModel)) {
+            throw ApiException(HttpStatusCode.BadRequest, "올바른 모델 이름을 입력해 주세요.")
+        }
+
+        val rawApiKey = req.apiKey?.trim()?.takeIf { it.isNotEmpty() }
+        val newApiKey = if (!req.clearApiKey && rawApiKey != null) {
+            if (rawApiKey.length > 256 || rawApiKey.any { it.isWhitespace() || it.isISOControl() }) {
+                throw ApiException(HttpStatusCode.BadRequest, "올바른 API 키를 입력해 주세요.")
+            }
+            rawApiKey
+        } else {
+            null
+        }
+
+        val now = timeService.nowEpochMillis()
+        return db.inTransaction { conn ->
+            when {
+                req.clearApiKey -> {
+                    conn.prepareStatement(
+                        "UPDATE server_settings SET gemini_api_key = NULL, gemini_model = ?, updated_at = ? WHERE singleton_key = 1",
+                    ).use { ps ->
+                        ps.setString(1, cleanModel)
+                        ps.setLong(2, now)
+                        ps.executeUpdate()
+                    }
+                }
+                newApiKey != null -> {
+                    conn.prepareStatement(
+                        "UPDATE server_settings SET gemini_api_key = ?, gemini_model = ?, updated_at = ? WHERE singleton_key = 1",
+                    ).use { ps ->
+                        ps.setString(1, newApiKey)
+                        ps.setString(2, cleanModel)
+                        ps.setLong(3, now)
+                        ps.executeUpdate()
+                    }
+                }
+                else -> {
+                    conn.prepareStatement(
+                        "UPDATE server_settings SET gemini_model = ?, updated_at = ? WHERE singleton_key = 1",
+                    ).use { ps ->
+                        ps.setString(1, cleanModel)
+                        ps.setLong(2, now)
+                        ps.executeUpdate()
+                    }
+                }
+            }
+            readModerationSettingsDto(conn)
         }
     }
 
@@ -1249,6 +1605,7 @@ class SnowdropService(
         mustChangePassword: Boolean,
         earlyUnlockNotes: Boolean = false,
         earlyUnlockReplies: Boolean = false,
+        notifyOnReply: Boolean = false,
     ): UserInfoDto {
         return UserInfoDto(
             id = id,
@@ -1259,7 +1616,81 @@ class SnowdropService(
             bgmVideoId = bgmConfig.resolveBgmVideoId(displayName),
             earlyUnlockNotes = earlyUnlockNotes,
             earlyUnlockReplies = earlyUnlockReplies,
+            notifyOnReply = notifyOnReply,
         )
+    }
+
+    private fun upsertReplyNotification(
+        userId: String,
+        noteId: String,
+        replyId: String,
+        senderDisplayName: String,
+    ) {
+        val now = timeService.nowEpochMillis()
+        db.inTransaction { conn ->
+            val existingId = conn.prepareStatement(
+                "SELECT id FROM reply_notifications WHERE reply_id = ?",
+            ).use { ps ->
+                ps.setString(1, replyId)
+                ps.executeQuery().use { rs -> if (rs.next()) rs.getString("id") else null }
+            }
+            if (existingId != null) {
+                conn.prepareStatement(
+                    """
+                    UPDATE reply_notifications
+                    SET sender_display_name = ?, created_at = ?, read_at = NULL
+                    WHERE id = ?
+                    """.trimIndent(),
+                ).use { ps ->
+                    ps.setString(1, senderDisplayName)
+                    ps.setLong(2, now)
+                    ps.setString(3, existingId)
+                    ps.executeUpdate()
+                }
+            } else {
+                val notifId = db.allocateGlobalId(conn, "notification")
+                conn.prepareStatement(
+                    """
+                    INSERT INTO reply_notifications (id, user_id, note_id, reply_id, sender_display_name, created_at, read_at)
+                    VALUES (?, ?, ?, ?, ?, ?, NULL)
+                    """.trimIndent(),
+                ).use { ps ->
+                    ps.setString(1, notifId)
+                    ps.setString(2, userId)
+                    ps.setString(3, noteId)
+                    ps.setString(4, replyId)
+                    ps.setString(5, senderDisplayName)
+                    ps.setLong(6, now)
+                    ps.executeUpdate()
+                }
+            }
+        }
+    }
+
+    private fun readModerationSettingsDto(conn: Connection): AdminModerationSettingsDto {
+        val (dbKey, dbModel) = conn.prepareStatement(
+            "SELECT gemini_api_key, gemini_model FROM server_settings WHERE singleton_key = 1",
+        ).use { ps ->
+            ps.executeQuery().use { rs ->
+                if (!rs.next()) error("server_settings missing")
+                rs.getString("gemini_api_key")?.takeIf { it.isNotBlank() } to
+                    rs.getString("gemini_model")?.takeIf { it.isNotBlank() }
+            }
+        }
+        val envKey = GeminiModerationEvaluator.resolveEnvApiKey()
+        val effectiveKey = dbKey ?: envKey
+        val effectiveModel = dbModel ?: GeminiModerationEvaluator.resolveEnvModel()
+        return AdminModerationSettingsDto(
+            hasApiKey = effectiveKey != null,
+            hasDbApiKey = dbKey != null,
+            maskedApiKey = effectiveKey?.let(::maskApiKey),
+            usingEnvFallback = dbKey == null && envKey != null,
+            model = effectiveModel,
+        )
+    }
+
+    private fun maskApiKey(raw: String): String {
+        return if (raw.length >= 10) "${raw.take(4)}...${raw.takeLast(4)}" else "••••"
     }
 
     private fun readSettings(conn: Connection): SettingsRow {
@@ -1300,6 +1731,8 @@ class SnowdropService(
         val replyId = rs.getString("reply_id") ?: return null
         val replyAuthorUserId = rs.getString("reply_author_user_id") ?: return null
         val isMine = replyAuthorUserId == currentUserId
+        val moderationStatus = rs.getString("reply_moderation_status")
+        if (moderationStatus == ModerationRunner.STATUS_FLAGGED && !isMine) return null
         if (!replyUnlocked && !isMine) return null
         return ReplyDto(
             id = replyId,

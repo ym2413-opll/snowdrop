@@ -56,6 +56,7 @@ fun ReplyEditorModal(
     var selectedFont by remember(note.id, existingReply?.id) {
         mutableStateOf(existingReply?.font ?: HandwritingFont.GOM_SIN)
     }
+    var confirmDelete by remember(note.id, existingReply?.id) { mutableStateOf(false) }
 
     val previewFontFamily = FontLoader.rememberHandwritingFontFamily(selectedFont)
     val isLightPaper = selectedDesign == PaperDesign.WARM_CREAM || selectedDesign == PaperDesign.FROST_BLUE
@@ -263,8 +264,35 @@ fun ReplyEditorModal(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (existingReply != null && onDelete != null) {
-                    TextButton(onClick = onDelete, enabled = !isSaving) {
-                        Text("삭제", color = Color(0xFFFFA8B0))
+                    if (confirmDelete) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Button(
+                                onClick = onDelete,
+                                enabled = !isSaving,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Color(0xFFA94452),
+                                    contentColor = Color.White,
+                                ),
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            ) {
+                                Text("삭제 확인", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                            TextButton(
+                                onClick = { confirmDelete = false },
+                                enabled = !isSaving,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            ) {
+                                Text("취소", color = Color(0xFFCDE0F7), fontSize = 12.sp)
+                            }
+                        }
+                    } else {
+                        TextButton(onClick = { confirmDelete = true }, enabled = !isSaving) {
+                            Text("삭제", color = Color(0xFFFFA8B0))
+                        }
                     }
                 } else {
                     Spacer(Modifier.width(1.dp))

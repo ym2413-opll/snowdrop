@@ -29,6 +29,10 @@ fun main() {
         }
     }
 
+    val scheduler = ModerationScheduler(service.moderationRunner)
+    scheduler.start()
+    Runtime.getRuntime().addShutdownHook(Thread { scheduler.stop() })
+
     embeddedServer(Netty, port = port, host = host) {
         configureSnowdropModule(service)
     }.start(wait = true)

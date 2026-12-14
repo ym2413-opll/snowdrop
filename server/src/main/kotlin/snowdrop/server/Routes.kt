@@ -172,6 +172,14 @@ fun Application.configureSnowdropModule(
                 call.respond(service.updateNote(noteId, auth.user, req))
             }
 
+            delete("/notes/{id}") {
+                val auth = service.authenticate(extractSessionToken(call))
+                val noteId = call.parameters["id"]
+                    ?: throw ApiException(HttpStatusCode.BadRequest, "편지 ID가 빠져 있어요.")
+                service.deleteNote(noteId, auth.user)
+                call.respond(HttpStatusCode.NoContent)
+            }
+
             put("/notes/{id}/reply") {
                 val auth = service.authenticate(extractSessionToken(call))
                 val noteId = call.parameters["id"]
@@ -185,6 +193,25 @@ fun Application.configureSnowdropModule(
                 val noteId = call.parameters["id"]
                     ?: throw ApiException(HttpStatusCode.BadRequest, "편지 ID가 빠져 있어요.")
                 service.deleteReply(noteId, auth.user)
+                call.respond(HttpStatusCode.NoContent)
+            }
+
+            get("/notifications/replies") {
+                val auth = service.authenticate(extractSessionToken(call))
+                call.respond(service.listReplyNotifications(auth.user))
+            }
+
+            post("/notifications/replies/{id}/read") {
+                val auth = service.authenticate(extractSessionToken(call))
+                val id = call.parameters["id"]
+                    ?: throw ApiException(HttpStatusCode.BadRequest, "알림 ID가 빠져 있어요.")
+                service.markReplyNotificationRead(auth.user, id)
+                call.respond(HttpStatusCode.NoContent)
+            }
+
+            post("/notifications/replies/read-all") {
+                val auth = service.authenticate(extractSessionToken(call))
+                service.markAllReplyNotificationsRead(auth.user)
                 call.respond(HttpStatusCode.NoContent)
             }
 
@@ -248,6 +275,34 @@ fun Application.configureSnowdropModule(
                     call.respond(HttpStatusCode.NoContent)
                 }
 
+                delete("/replies/{id}") {
+                    val auth = service.authenticate(extractSessionToken(call))
+                    val id = call.parameters["id"]
+                        ?: throw ApiException(HttpStatusCode.BadRequest, "답장 ID가 빠져 있어요.")
+                    service.deleteReplyAdmin(auth.user, id)
+                    call.respond(HttpStatusCode.NoContent)
+                }
+
+                post("/moderation/run") {
+                    val auth = service.authenticate(extractSessionToken(call))
+                    call.respond(service.runModerationNowAdmin(auth.user))
+                }
+
+                post("/moderation/approve/{type}/{id}") {
+                    val auth = service.authenticate(extractSessionToken(call))
+                    val type = call.parameters["type"]
+                        ?: throw ApiException(HttpStatusCode.BadRequest, "대상 종류가 빠져 있어요.")
+                    val id = call.parameters["id"]
+                        ?: throw ApiException(HttpStatusCode.BadRequest, "대상 ID가 빠져 있어요.")
+                    val isReply = when (type) {
+                        "note" -> false
+                        "reply" -> true
+                        else -> throw ApiException(HttpStatusCode.BadRequest, "잘못된 대상 종류예요.")
+                    }
+                    service.approveModeratedItemAdmin(auth.user, isReply, id)
+                    call.respond(HttpStatusCode.NoContent)
+                }
+
                 put("/settings/writing-lock") {
                     val auth = service.authenticate(extractSessionToken(call))
                     val req = call.receive<UpdateWritingLockRequest>()
@@ -258,6 +313,17 @@ fun Application.configureSnowdropModule(
                     val auth = service.authenticate(extractSessionToken(call))
                     val req = call.receive<UpdateTimezoneOffsetRequest>()
                     call.respond(service.updateTimezoneOffset(auth.user, req))
+                }
+
+                get("/settings/moderation") {
+                    val auth = service.authenticate(extractSessionToken(call))
+                    call.respond(service.getModerationSettingsAdmin(auth.user))
+                }
+
+                put("/settings/moderation") {
+                    val auth = service.authenticate(extractSessionToken(call))
+                    val req = call.receive<UpdateModerationSettingsRequest>()
+                    call.respond(service.updateModerationSettingsAdmin(auth.user, req))
                 }
             }
         }

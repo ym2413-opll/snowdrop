@@ -35,7 +35,9 @@ fun RecipientNotesModal(
     isWritingLocked: Boolean,
     onWriteNew: () -> Unit,
     onEditNote: (NoteDto) -> Unit,
+    onDeleteNote: (NoteDto) -> Unit,
     onReplyNote: (NoteDto) -> Unit,
+    onDeleteReply: (NoteDto) -> Unit,
     onClose: () -> Unit,
 ) {
     val isRecipientOwner = recipient.userId == currentUserId
@@ -143,9 +145,11 @@ fun RecipientNotesModal(
                                     note = note,
                                     canEdit = note.isMine && !isUnlocked && !isWritingLocked,
                                     onEditClick = { onEditNote(note) },
+                                    onDeleteClick = { onDeleteNote(note) },
                                     isReplyUnlocked = isReplyUnlocked,
                                     canReply = isRecipientOwner && isUnlocked && !isReplyUnlocked && !isWritingLocked,
                                     onReplyClick = { onReplyNote(note) },
+                                    onDeleteReplyClick = { onDeleteReply(note) },
                                     canSaveNoteImage = isUnlocked && !isExporting,
                                     onSaveNoteImage = if (isUnlocked) {
                                         {

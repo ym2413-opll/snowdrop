@@ -106,6 +106,7 @@ sudo chown -R snowdrop:snowdrop /opt/snowdrop
 sudo tee /etc/snowdrop.env > /dev/null <<'EOF'
 SNOWDROP_ADMIN_ID=원하는_관리자_ID
 SNOWDROP_ADMIN_PASSWORD=충분히_긴_비밀번호
+SNOWDROP_GEMINI_API_KEY=선택_Gemini_API_키
 EOF
 sudo chmod 600 /etc/snowdrop.env
 sudo chown root:root /etc/snowdrop.env
@@ -269,3 +270,5 @@ sudo systemctl start snowdrop
 | `SNOWDROP_SECURE_COOKIE` | `false` | HTTPS 환경이면 `true`, HTTP(IP 직접 접속)면 `false` |
 | `SNOWDROP_ADMIN_ID` | 자동 생성 | 최초 기동 시 생성할 관리자 ID |
 | `SNOWDROP_ADMIN_PASSWORD` | 자동 생성 | 최초 기동 시 생성할 관리자 비밀번호 |
+| `SNOWDROP_GEMINI_API_KEY` | 미설정 | Gemini 자동 욕설/부적절 내용 검사용 API 키 (`GEMINI_API_KEY`도 인식) |
+| `SNOWDROP_GEMINI_MODEL` | `gemini-2.5-flash` | 자동 검사에 사용할 Gemini 모델 ID |

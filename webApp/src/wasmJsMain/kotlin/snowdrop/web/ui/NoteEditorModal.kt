@@ -42,6 +42,7 @@ fun NoteEditorModal(
     isSaving: Boolean,
     errorMessage: String?,
     onSave: (content: String, isAnonymous: Boolean, design: PaperDesign, font: HandwritingFont) -> Unit,
+    onDelete: (() -> Unit)? = null,
     onClose: () -> Unit,
 ) {
     var content by remember(editingNote?.id) { mutableStateOf(editingNote?.content.orEmpty()) }
@@ -52,6 +53,7 @@ fun NoteEditorModal(
     var selectedFont by remember(editingNote?.id) {
         mutableStateOf(editingNote?.font ?: HandwritingFont.GOM_SIN)
     }
+    var confirmDelete by remember(editingNote?.id) { mutableStateOf(false) }
 
     val previewFontFamily = FontLoader.rememberHandwritingFontFamily(selectedFont)
     val headerPreviewText = "${formatHonorific(recipientName)}에게"
@@ -223,26 +225,67 @@ fun NoteEditorModal(
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                TextButton(onClick = onClose, enabled = !isSaving) {
-                    Text("닫기", color = Color(0xFFC3D7F0))
+                if (editingNote != null && onDelete != null) {
+                    if (confirmDelete) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Button(
+                                onClick = onDelete,
+                                enabled = !isSaving,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Color(0xFFA94452),
+                                    contentColor = Color.White,
+                                ),
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            ) {
+                                Text("삭제 확인", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                            TextButton(
+                                onClick = { confirmDelete = false },
+                                enabled = !isSaving,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            ) {
+                                Text("취소", color = Color(0xFFCDE0F7), fontSize = 12.sp)
+                            }
+                        }
+                    } else {
+                        TextButton(
+                            onClick = { confirmDelete = true },
+                            enabled = !isSaving,
+                        ) {
+                            Text("삭제", color = Color(0xFFFFA8B0))
+                        }
+                    }
+                } else {
+                    Spacer(Modifier.width(1.dp))
                 }
-                Spacer(Modifier.width(8.dp))
-                Button(
-                    onClick = { onSave(content, isAnonymous, selectedDesign, selectedFont) },
-                    enabled = !isSaving,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFF3E78B2),
-                        contentColor = Color.White,
-                    ),
-                    shape = RoundedCornerShape(12.dp),
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = if (isSaving) "저장 중..." else "저장",
-                        fontWeight = FontWeight.Bold,
-                    )
+                    TextButton(onClick = onClose, enabled = !isSaving) {
+                        Text("닫기", color = Color(0xFFC3D7F0))
+                    }
+                    Button(
+                        onClick = { onSave(content, isAnonymous, selectedDesign, selectedFont) },
+                        enabled = !isSaving,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(0xFF3E78B2),
+                            contentColor = Color.White,
+                        ),
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Text(
+                            text = if (isSaving) "저장 중..." else "저장",
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
                 }
             }
         }

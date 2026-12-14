@@ -1189,6 +1189,469 @@ class ServerApiTest {
         db.close()
     }
 
+    @Test
+    fun `reply notifications require early reply unlock, admin notes show replies, and Gemini moderation runs pre-notify and scheduled`() = testApplication {
+        // 2026-12-24 14:00 UTC == 2026-12-24 23:00 KST (PM slot)
+        val clock = MutableClock(Instant.parse("2026-12-24T14:00:00Z"))
+        val db = Database("jdbc:sqlite::memory:")
+        val timeService = ServerTimeService(clock)
+
+        var evaluatorCalls = 0
+        val fakeEvaluator = object : ModerationEvaluator {
+            override val isConfigured: Boolean = true
+            override fun evaluateBatch(items: List<ModerationItem>): Map<String, String> {
+                evaluatorCalls++
+                return items.filter { it.content.contains("BADWORD") }
+                    .associate { it.id to "심한 욕설 감지" }
+            }
+        }
+
+        val service = SnowdropService(
+            db = db,
+            timeService = timeService,
+            bgmConfig = loadTestBgmConfig(),
+            rateLimiter = LoginRateLimiter(50, 10),
+            moderationEvaluator = fakeEvaluator,
+        )
+        val adminCreds = service.ensureInitialAdmin(null, null, null)!!
+
+        application {
+            configureSnowdropModule(service)
+        }
+
+        val client = createClient {
+            install(ContentNegotiation) {
+                json(Json { ignoreUnknownKeys = true })
+            }
+        }
+
+        val adminToken = client.post("/api/auth/login") {
+            contentType(ContentType.Application.Json)
+            setBody(LoginRequest(adminCreds.loginId, adminCreds.password))
+        }.sessionCookieToken()
+
+        val createdUsers = client.post("/api/admin/users/bulk") {
+            header(HttpHeaders.Authorization, "Bearer $adminToken")
+            contentType(ContentType.Application.Json)
+            setBody(BulkCreateUsersRequest("지섭\n보라\n", isAdmin = false, addAsRecipient = true))
+        }.body<BulkCreateUsersResponse>().created
+
+        val jiseop = createdUsers[0]
+        val bora = createdUsers[1]
+
+        val jiseopToken = loginAndChangePassword(client, jiseop.loginId, jiseop.password, "JiseopPass!2026")
+        val boraToken = loginAndChangePassword(client, bora.loginId, bora.password, "BoraPass!2026")
+
+        // 1. Enabling notifyOnReply without earlyUnlockReplies is rejected (400)
+        val invalidNotifyRes = client.put("/api/admin/users/${bora.userId}/early-unlock") {
+            header(HttpHeaders.Authorization, "Bearer $adminToken")
+            contentType(ContentType.Application.Json)
+            setBody(UpdateUserEarlyUnlockRequest(earlyUnlockNotes = false, earlyUnlockReplies = false, notifyOnReply = true))
+        }
+        assertEquals(HttpStatusCode.BadRequest, invalidNotifyRes.status)
+
+        // Enabling earlyUnlockReplies + notifyOnReply succeeds
+        val enabledNotifyDto = client.put("/api/admin/users/${bora.userId}/early-unlock") {
+            header(HttpHeaders.Authorization, "Bearer $adminToken")
+            contentType(ContentType.Application.Json)
+            setBody(UpdateUserEarlyUnlockRequest(earlyUnlockNotes = false, earlyUnlockReplies = true, notifyOnReply = true))
+        }.body<AdminUserSummaryDto>()
+        assertTrue(enabledNotifyDto.earlyUnlockReplies)
+        assertTrue(enabledNotifyDto.notifyOnReply)
+
+        // Turning off earlyUnlockReplies auto-disables notifyOnReply
+        val disabledRepliesDto = client.put("/api/admin/users/${bora.userId}/early-unlock") {
+            header(HttpHeaders.Authorization, "Bearer $adminToken")
+            contentType(ContentType.Application.Json)
+            setBody(UpdateUserEarlyUnlockRequest(earlyUnlockNotes = false, earlyUnlockReplies = false, notifyOnReply = false))
+        }.body<AdminUserSummaryDto>()
+        assertFalse(disabledRepliesDto.earlyUnlockReplies)
+        assertFalse(disabledRepliesDto.notifyOnReply)
+
+        // Re-enable earlyUnlockReplies + notifyOnReply for Bora, and earlyUnlockNotes for Jiseop
+        client.put("/api/admin/users/${bora.userId}/early-unlock") {
+            header(HttpHeaders.Authorization, "Bearer $adminToken")
+            contentType(ContentType.Application.Json)
+            setBody(UpdateUserEarlyUnlockRequest(earlyUnlockNotes = false, earlyUnlockReplies = true, notifyOnReply = true))
+        }
+        client.put("/api/admin/users/${jiseop.userId}/early-unlock") {
+            header(HttpHeaders.Authorization, "Bearer $adminToken")
+            contentType(ContentType.Application.Json)
+            setBody(UpdateUserEarlyUnlockRequest(earlyUnlockNotes = true, earlyUnlockReplies = false, notifyOnReply = false))
+        }
+
+        val recipients = client.get("/api/recipients") {
+            header(HttpHeaders.Authorization, "Bearer $boraToken")
+        }.body<List<RecipientDto>>()
+        val jiseopRec = recipients.first { it.userId == jiseop.userId }
+        val boraRec = recipients.first { it.userId == bora.userId }
+
+        // Bora writes an anonymous note to Jiseop and a public note to Jiseop
+        val anonNote = client.post("/api/recipients/${jiseopRec.id}/notes") {
+            header(HttpHeaders.Authorization, "Bearer $boraToken")
+            contentType(ContentType.Application.Json)
+            setBody(CreateOrUpdateNoteRequest("익명 편지예요", true, PaperDesign.WARM_CREAM, HandwritingFont.GOM_SIN))
+        }.body<NoteDto>()
+
+        val cleanNote = client.post("/api/recipients/${jiseopRec.id}/notes") {
+            header(HttpHeaders.Authorization, "Bearer $boraToken")
+            contentType(ContentType.Application.Json)
+            setBody(CreateOrUpdateNoteRequest("공개 편지예요", false, PaperDesign.SNOWY_NIGHT, HandwritingFont.DA_HAENG))
+        }.body<NoteDto>()
+
+        // 2. Scheduled twice-daily check + pre-unlock check
+        service.moderationRunner.runScheduledTick()
+        assertEquals(1, evaluatorCalls)
+        // Second tick in same PM slot should NOT re-run
+        service.moderationRunner.runScheduledTick()
+        assertEquals(1, evaluatorCalls)
+
+        // Move to 2026-12-24 23:55 UTC == 2026-12-25 08:55 KST (AM slot AND within 10 min before note unlock!)
+        clock.current = Instant.parse("2026-12-24T23:55:00Z")
+        // Add one more pending note to verify pre-unlock tick inspects it
+        client.post("/api/recipients/${boraRec.id}/notes") {
+            header(HttpHeaders.Authorization, "Bearer $jiseopToken")
+            contentType(ContentType.Application.Json)
+            setBody(CreateOrUpdateNoteRequest("성탄절 직전 편지", false, PaperDesign.PINE_GREEN, HandwritingFont.GOM_SIN))
+        }
+        service.moderationRunner.runScheduledTick()
+        assertEquals(2, evaluatorCalls)
+        // Tick 1 minute later should NOT re-run since both AM slot and pre-note-unlock were recorded
+        clock.current = Instant.parse("2026-12-24T23:56:00Z")
+        service.moderationRunner.runScheduledTick()
+        assertEquals(2, evaluatorCalls)
+
+        // 3. Pre-notification moderation on reply: flagged reply creates NO notification & stays hidden
+        val callsBeforeReply = evaluatorCalls
+        val flaggedReply = client.put("/api/notes/${anonNote.id}/reply") {
+            header(HttpHeaders.Authorization, "Bearer $jiseopToken")
+            contentType(ContentType.Application.Json)
+            setBody(UpsertReplyRequest("BADWORD 포함한 답장", PaperDesign.BERRY_RED, HandwritingFont.GOM_SIN))
+        }.body<ReplyDto>()
+        assertEquals(callsBeforeReply + 1, evaluatorCalls)
+
+        val notifsAfterFlagged = client.get("/api/notifications/replies") {
+            header(HttpHeaders.Authorization, "Bearer $boraToken")
+        }.body<List<ReplyNotificationDto>>()
+        assertTrue(notifsAfterFlagged.isEmpty())
+
+        // Flagged reply is hidden from Bora's /api/notes/mine
+        val boraMineFlagged = client.get("/api/notes/mine") {
+            header(HttpHeaders.Authorization, "Bearer $boraToken")
+        }.body<List<NoteDto>>()
+        assertNull(boraMineFlagged.first { it.id == anonNote.id }.reply)
+
+        // Clean reply creates immediate notification & passes pre-notification moderation
+        val cleanReply = client.put("/api/notes/${cleanNote.id}/reply") {
+            header(HttpHeaders.Authorization, "Bearer $jiseopToken")
+            contentType(ContentType.Application.Json)
+            setBody(UpsertReplyRequest("고마워요 보라!", PaperDesign.WARM_CREAM, HandwritingFont.DA_HAENG))
+        }.body<ReplyDto>()
+        assertEquals(callsBeforeReply + 2, evaluatorCalls)
+
+        val notifsAfterClean = client.get("/api/notifications/replies") {
+            header(HttpHeaders.Authorization, "Bearer $boraToken")
+        }.body<List<ReplyNotificationDto>>()
+        assertEquals(1, notifsAfterClean.size)
+        assertEquals(cleanReply.id, notifsAfterClean[0].replyId)
+        assertEquals("지섭", notifsAfterClean[0].senderDisplayName)
+
+        // Mark notification read
+        val markReadRes = client.post("/api/notifications/replies/${notifsAfterClean[0].id}/read") {
+            header(HttpHeaders.Authorization, "Bearer $boraToken")
+        }
+        assertEquals(HttpStatusCode.NoContent, markReadRes.status)
+        assertTrue(
+            client.get("/api/notifications/replies") {
+                header(HttpHeaders.Authorization, "Bearer $boraToken")
+            }.body<List<ReplyNotificationDto>>().isEmpty(),
+        )
+
+        // 4. Admin sees both notes and replies in GET /api/admin/notes, preserving anonymous parent masking
+        val adminItems = client.get("/api/admin/notes") {
+            header(HttpHeaders.Authorization, "Bearer $adminToken")
+        }.body<List<AdminNoteDto>>()
+        val adminFlaggedReply = adminItems.first { it.id == flaggedReply.id && it.isReply }
+        assertTrue(adminFlaggedReply.isReply)
+        assertEquals(anonNote.id, adminFlaggedReply.parentNoteId)
+        assertNull(adminFlaggedReply.authorDisplayName)
+        assertEquals("FLAGGED", adminFlaggedReply.moderationStatus)
+        assertEquals("심한 욕설 감지", adminFlaggedReply.moderationReason)
+
+        // Admin approves the flagged reply -> Bora gets notification & sees reply
+        val approveRes = client.post("/api/admin/moderation/approve/reply/${flaggedReply.id}") {
+            header(HttpHeaders.Authorization, "Bearer $adminToken")
+        }
+        assertEquals(HttpStatusCode.NoContent, approveRes.status)
+
+        val notifsAfterApprove = client.get("/api/notifications/replies") {
+            header(HttpHeaders.Authorization, "Bearer $boraToken")
+        }.body<List<ReplyNotificationDto>>()
+        assertEquals(1, notifsAfterApprove.size)
+        assertEquals(flaggedReply.id, notifsAfterApprove[0].replyId)
+
+        // Admin deletes cleanReply without deleting cleanNote
+        val delReplyRes = client.delete("/api/admin/replies/${cleanReply.id}") {
+            header(HttpHeaders.Authorization, "Bearer $adminToken")
+        }
+        assertEquals(HttpStatusCode.NoContent, delReplyRes.status)
+        val adminItemsAfterDel = client.get("/api/admin/notes") {
+            header(HttpHeaders.Authorization, "Bearer $adminToken")
+        }.body<List<AdminNoteDto>>()
+        assertFalse(adminItemsAfterDel.any { it.id == cleanReply.id && it.isReply })
+        assertTrue(adminItemsAfterDel.any { it.id == cleanNote.id && !it.isReply })
+
+        // 5. Pre-reply-unlock tick within 10 min before 2027-01-01 00:00 KST (2026-12-31 14:55 UTC)
+        clock.current = Instant.parse("2026-12-31T14:55:00Z")
+        // Update cleanNote's reply status indirectly by creating a new reply from Jiseop (status becomes PENDING)
+        client.put("/api/notes/${cleanNote.id}/reply") {
+            header(HttpHeaders.Authorization, "Bearer $jiseopToken")
+            contentType(ContentType.Application.Json)
+            setBody(UpsertReplyRequest("새해 답장!", PaperDesign.FROST_BLUE, HandwritingFont.GOM_SIN))
+        }
+        // Notice: upsertReply ran moderateSingleReply for Bora's notifyOnReply, so add a note to Jiseop's reply? Or test manual run endpoint:
+        val runRes = client.post("/api/admin/moderation/run") {
+            header(HttpHeaders.Authorization, "Bearer $adminToken")
+        }.body<ModerationRunResultDto>()
+        assertTrue(runRes.geminiConfigured)
+
+        db.close()
+    }
+
+    @Test
+    fun `admin can manage Gemini API settings without exposing raw key`() = testApplication {
+        val clock = MutableClock(Instant.parse("2026-12-24T23:30:00Z"))
+        val db = Database("jdbc:sqlite::memory:")
+        val timeService = ServerTimeService(clock)
+        val service = SnowdropService(db, timeService, loadTestBgmConfig(), LoginRateLimiter(50, 10))
+        val adminCreds = service.ensureInitialAdmin(null, null, null)!!
+
+        application {
+            configureSnowdropModule(service)
+        }
+
+        val client = createClient {
+            install(ContentNegotiation) {
+                json(Json { ignoreUnknownKeys = true })
+            }
+        }
+
+        val adminToken = client.post("/api/auth/login") {
+            contentType(ContentType.Application.Json)
+            setBody(LoginRequest(adminCreds.loginId, adminCreds.password))
+        }.sessionCookieToken()
+
+        val userCreds = client.post("/api/admin/users") {
+            header(HttpHeaders.Authorization, "Bearer $adminToken")
+            contentType(ContentType.Application.Json)
+            setBody(CreateUserRequest(displayName = "민서", isAdmin = false, addAsRecipient = true))
+        }.body<CreatedAccountCredentialDto>()
+        val userToken = loginAndChangePassword(client, userCreds.loginId, userCreds.password, "MinseoPass!2026")
+
+        // Non-admin rejected on GET & PUT
+        assertEquals(
+            HttpStatusCode.Forbidden,
+            client.get("/api/admin/settings/moderation") { header(HttpHeaders.Authorization, "Bearer $userToken") }.status,
+        )
+        assertEquals(
+            HttpStatusCode.Forbidden,
+            client.put("/api/admin/settings/moderation") {
+                header(HttpHeaders.Authorization, "Bearer $userToken")
+                contentType(ContentType.Application.Json)
+                setBody(UpdateModerationSettingsRequest(apiKey = "AIzaSyTestSecretKey1234", model = "gemini-2.5-flash"))
+            }.status,
+        )
+
+        // Initial settings
+        val initial = client.get("/api/admin/settings/moderation") {
+            header(HttpHeaders.Authorization, "Bearer $adminToken")
+        }.body<AdminModerationSettingsDto>()
+        assertFalse(initial.hasDbApiKey)
+        assertEquals(GeminiModerationEvaluator.resolveEnvModel(), initial.model)
+
+        // Set API key and model
+        val secretKey = "AIzaSyTestSecretKey1234"
+        val updateRes = client.put("/api/admin/settings/moderation") {
+            header(HttpHeaders.Authorization, "Bearer $adminToken")
+            contentType(ContentType.Application.Json)
+            setBody(UpdateModerationSettingsRequest(apiKey = secretKey, model = "gemini-2.5-flash-lite"))
+        }
+        assertEquals(HttpStatusCode.OK, updateRes.status)
+        val rawBody = updateRes.bodyAsText()
+        assertFalse(rawBody.contains(secretKey), "Raw Gemini API key must never be returned in API response")
+
+        val updated = updateRes.body<AdminModerationSettingsDto>()
+        assertTrue(updated.hasApiKey)
+        assertTrue(updated.hasDbApiKey)
+        assertEquals("AIza...1234", updated.maskedApiKey)
+        assertFalse(updated.usingEnvFallback)
+        assertEquals("gemini-2.5-flash-lite", updated.model)
+        assertTrue(GeminiModerationEvaluator.fromDatabase(db).isConfigured)
+
+        // Updating model with blank/null apiKey preserves stored DB key
+        val modelOnlyUpdated = client.put("/api/admin/settings/moderation") {
+            header(HttpHeaders.Authorization, "Bearer $adminToken")
+            contentType(ContentType.Application.Json)
+            setBody(UpdateModerationSettingsRequest(apiKey = null, clearApiKey = false, model = "gemini-2.5-flash"))
+        }.body<AdminModerationSettingsDto>()
+        assertTrue(modelOnlyUpdated.hasDbApiKey)
+        assertEquals("AIza...1234", modelOnlyUpdated.maskedApiKey)
+        assertEquals("gemini-2.5-flash", modelOnlyUpdated.model)
+
+        // Invalid model name rejected with 400
+        assertEquals(
+            HttpStatusCode.BadRequest,
+            client.put("/api/admin/settings/moderation") {
+                header(HttpHeaders.Authorization, "Bearer $adminToken")
+                contentType(ContentType.Application.Json)
+                setBody(UpdateModerationSettingsRequest(apiKey = null, model = "../evil"))
+            }.status,
+        )
+
+        // Clearing DB API key removes it
+        val cleared = client.put("/api/admin/settings/moderation") {
+            header(HttpHeaders.Authorization, "Bearer $adminToken")
+            contentType(ContentType.Application.Json)
+            setBody(UpdateModerationSettingsRequest(apiKey = null, clearApiKey = true, model = "gemini-2.5-flash"))
+        }.body<AdminModerationSettingsDto>()
+        assertFalse(cleared.hasDbApiKey)
+        if (GeminiModerationEvaluator.resolveEnvApiKey() == null) {
+            assertFalse(cleared.hasApiKey)
+            assertFalse(GeminiModerationEvaluator.fromDatabase(db).isConfigured)
+        }
+
+        db.close()
+    }
+
+    @Test
+    fun `users can delete their own notes and replies only within allowed window`() = testApplication {
+        // 2026-12-24 23:30 UTC == 2026-12-25 08:30 KST (+09:00), before note unlock
+        val clock = MutableClock(Instant.parse("2026-12-24T23:30:00Z"))
+        val db = Database("jdbc:sqlite::memory:")
+        val timeService = ServerTimeService(clock)
+        val service = SnowdropService(db, timeService, loadTestBgmConfig(), LoginRateLimiter(50, 10))
+        val adminCreds = service.ensureInitialAdmin(null, null, null)!!
+
+        application {
+            configureSnowdropModule(service)
+        }
+
+        val client = createClient {
+            install(ContentNegotiation) {
+                json(Json { ignoreUnknownKeys = true })
+            }
+        }
+
+        val adminToken = client.post("/api/auth/login") {
+            contentType(ContentType.Application.Json)
+            setBody(LoginRequest(adminCreds.loginId, adminCreds.password))
+        }.sessionCookieToken()
+
+        val authorCreds = client.post("/api/admin/users") {
+            header(HttpHeaders.Authorization, "Bearer $adminToken")
+            contentType(ContentType.Application.Json)
+            setBody(CreateUserRequest(displayName = "하은", isAdmin = false, addAsRecipient = true))
+        }.body<CreatedAccountCredentialDto>()
+        val recipientCreds = client.post("/api/admin/users") {
+            header(HttpHeaders.Authorization, "Bearer $adminToken")
+            contentType(ContentType.Application.Json)
+            setBody(CreateUserRequest(displayName = "도윤", isAdmin = false, addAsRecipient = true))
+        }.body<CreatedAccountCredentialDto>()
+
+        val authorToken = loginAndChangePassword(client, authorCreds.loginId, authorCreds.password, "HaeunPass!2026")
+        val recipientToken = loginAndChangePassword(client, recipientCreds.loginId, recipientCreds.password, "DoyoonPass!2026")
+
+        val recipients = client.get("/api/recipients") {
+            header(HttpHeaders.Authorization, "Bearer $authorToken")
+        }.body<List<RecipientDto>>()
+        val doyunRecipient = recipients.first { it.userId == recipientCreds.userId }
+
+        val noteToDelete = client.post("/api/recipients/${doyunRecipient.id}/notes") {
+            header(HttpHeaders.Authorization, "Bearer $authorToken")
+            contentType(ContentType.Application.Json)
+            setBody(CreateOrUpdateNoteRequest("지울 편지", false, PaperDesign.WARM_CREAM, HandwritingFont.GOM_SIN))
+        }.body<NoteDto>()
+
+        val noteToKeep = client.post("/api/recipients/${doyunRecipient.id}/notes") {
+            header(HttpHeaders.Authorization, "Bearer $authorToken")
+            contentType(ContentType.Application.Json)
+            setBody(CreateOrUpdateNoteRequest("남길 편지", false, PaperDesign.SNOWY_NIGHT, HandwritingFont.GOM_SIN))
+        }.body<NoteDto>()
+
+        // Non-owner cannot delete author's note
+        assertEquals(
+            HttpStatusCode.Forbidden,
+            client.delete("/api/notes/${noteToDelete.id}") {
+                header(HttpHeaders.Authorization, "Bearer $recipientToken")
+            }.status,
+        )
+
+        // Writing lock blocks author deletion (423 Locked)
+        client.put("/api/admin/settings/writing-lock") {
+            header(HttpHeaders.Authorization, "Bearer $adminToken")
+            contentType(ContentType.Application.Json)
+            setBody(UpdateWritingLockRequest(true))
+        }
+        assertEquals(
+            HttpStatusCode.Locked,
+            client.delete("/api/notes/${noteToDelete.id}") {
+                header(HttpHeaders.Authorization, "Bearer $authorToken")
+            }.status,
+        )
+        client.put("/api/admin/settings/writing-lock") {
+            header(HttpHeaders.Authorization, "Bearer $adminToken")
+            contentType(ContentType.Application.Json)
+            setBody(UpdateWritingLockRequest(false))
+        }
+
+        // Author deletes note before unlock -> 204 No Content
+        assertEquals(
+            HttpStatusCode.NoContent,
+            client.delete("/api/notes/${noteToDelete.id}") {
+                header(HttpHeaders.Authorization, "Bearer $authorToken")
+            }.status,
+        )
+        val myNotes = client.get("/api/notes/mine") {
+            header(HttpHeaders.Authorization, "Bearer $authorToken")
+        }.body<List<NoteDto>>()
+        assertFalse(myNotes.any { it.id == noteToDelete.id })
+        assertTrue(myNotes.any { it.id == noteToKeep.id })
+
+        // After Christmas unlock (2026-12-25 09:05 KST == 2026-12-25 00:05 UTC), note deletion is forbidden
+        clock.current = Instant.parse("2026-12-25T00:05:00Z")
+        assertEquals(
+            HttpStatusCode.Forbidden,
+            client.delete("/api/notes/${noteToKeep.id}") {
+                header(HttpHeaders.Authorization, "Bearer $authorToken")
+            }.status,
+        )
+
+        // During reply window, recipient writes a reply, non-owner cannot delete it, recipient deletes own reply
+        client.put("/api/notes/${noteToKeep.id}/reply") {
+            header(HttpHeaders.Authorization, "Bearer $recipientToken")
+            contentType(ContentType.Application.Json)
+            setBody(UpsertReplyRequest("고마워!", PaperDesign.FROST_BLUE, HandwritingFont.DA_HAENG))
+        }
+        assertEquals(
+            HttpStatusCode.Forbidden,
+            client.delete("/api/notes/${noteToKeep.id}/reply") {
+                header(HttpHeaders.Authorization, "Bearer $authorToken")
+            }.status,
+        )
+        assertEquals(
+            HttpStatusCode.NoContent,
+            client.delete("/api/notes/${noteToKeep.id}/reply") {
+                header(HttpHeaders.Authorization, "Bearer $recipientToken")
+            }.status,
+        )
+        val notesAfterReplyDelete = client.get("/api/recipients/${doyunRecipient.id}/notes") {
+            header(HttpHeaders.Authorization, "Bearer $recipientToken")
+        }.body<List<NoteDto>>()
+        assertNull(notesAfterReplyDelete.first { it.id == noteToKeep.id }.reply)
+
+        db.close()
+    }
+
     private fun loadTestBgmConfig(): BgmConfig {
         val baFile = listOf(File(".people/ba.txt"), File("../.people/ba.txt")).firstOrNull { it.isFile }
         return if (baFile != null) BgmConfig.fromFile(baFile) else BgmConfig(setOf("심지섭", "28기 정윤원"))

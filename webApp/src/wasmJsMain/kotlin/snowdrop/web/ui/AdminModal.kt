@@ -8,6 +8,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Text
@@ -62,6 +63,9 @@ fun AdminModal(
     var bulkAdmin by remember { mutableStateOf(false) }
     var bulkAddRecipient by remember { mutableStateOf(true) }
     var offsetInput by remember(status.offsetMinutes) { mutableStateOf(status.offsetMinutes.toString()) }
+    var modSettings by remember { mutableStateOf<AdminModerationSettingsDto?>(null) }
+    var geminiApiKeyInput by remember { mutableStateOf("") }
+    var geminiModelInput by remember { mutableStateOf("gemini-2.5-flash") }
     var tabViewportBounds by remember { mutableStateOf<Rect?>(null) }
 
     fun showInfo(msg: String) {
@@ -78,7 +82,10 @@ fun AdminModal(
         when (activeTab) {
             AdminTab.RECIPIENTS, AdminTab.USERS -> runCatching { ApiClient.listUsers() }.onSuccess { users = it }
             AdminTab.NOTES -> runCatching { ApiClient.listAllNotesAdmin() }.onSuccess { adminNotes = it }
-            else -> Unit
+            AdminTab.SETTINGS -> runCatching { ApiClient.getModerationSettingsAdmin() }.onSuccess { ms ->
+                modSettings = ms
+                geminiModelInput = ms.model
+            }
         }
     }
 
@@ -615,6 +622,7 @@ fun AdminModal(
                                                                 userId = u.id,
                                                                 earlyUnlockNotes = nextNotes,
                                                                 earlyUnlockReplies = u.earlyUnlockReplies,
+                                                                notifyOnReply = u.notifyOnReply,
                                                             )
                                                         }.onSuccess { updated ->
                                                             users = users.map { if (it.id == updated.id) updated else it }
@@ -637,12 +645,14 @@ fun AdminModal(
                                                 selected = u.earlyUnlockReplies,
                                                 onClick = {
                                                     val nextReplies = !u.earlyUnlockReplies
+                                                    val nextNotify = if (nextReplies) u.notifyOnReply else false
                                                     scope.launch {
                                                         runCatching {
                                                             ApiClient.updateUserEarlyUnlock(
                                                                 userId = u.id,
                                                                 earlyUnlockNotes = u.earlyUnlockNotes,
                                                                 earlyUnlockReplies = nextReplies,
+                                                                notifyOnReply = nextNotify,
                                                             )
                                                         }.onSuccess { updated ->
                                                             users = users.map { if (it.id == updated.id) updated else it }
@@ -651,6 +661,39 @@ fun AdminModal(
                                                                     "${formatHonorific(updated.displayName)}의 답장을 조기 개방했어요."
                                                                 } else {
                                                                     "${formatHonorific(updated.displayName)}의 답장 조기 개방을 해제했어요."
+                                                                },
+                                                            )
+                                                            onDataChanged()
+                                                        }.onFailure {
+                                                            showErr(it.message ?: "변경하지 못했어요.")
+                                                        }
+                                                    }
+                                                },
+                                            )
+                                            ChoicePill(
+                                                label = "답장 도착 시 알림",
+                                                selected = u.notifyOnReply,
+                                                onClick = {
+                                                    if (!u.earlyUnlockReplies) {
+                                                        showErr("먼저 답장 조기 개방을 켜야 해요.")
+                                                        return@ChoicePill
+                                                    }
+                                                    val nextNotify = !u.notifyOnReply
+                                                    scope.launch {
+                                                        runCatching {
+                                                            ApiClient.updateUserEarlyUnlock(
+                                                                userId = u.id,
+                                                                earlyUnlockNotes = u.earlyUnlockNotes,
+                                                                earlyUnlockReplies = true,
+                                                                notifyOnReply = nextNotify,
+                                                            )
+                                                        }.onSuccess { updated ->
+                                                            users = users.map { if (it.id == updated.id) updated else it }
+                                                            showInfo(
+                                                                if (updated.notifyOnReply) {
+                                                                    "${formatHonorific(updated.displayName)}에게 답장 도착 시 알림을 켰어요."
+                                                                } else {
+                                                                    "${formatHonorific(updated.displayName)}의 답장 도착 시 알림을 껐어요."
                                                                 },
                                                             )
                                                             onDataChanged()
@@ -678,49 +721,130 @@ fun AdminModal(
                                     verticalArrangement = Arrangement.spacedBy(8.dp),
                                     modifier = Modifier.fillMaxSize(),
                                 ) {
-                                    items(adminNotes, key = { it.id }) { n ->
-                                        Row(
+                                    items(adminNotes, key = { "${if (it.isReply) "r" else "n"}-${it.id}" }) { n ->
+                                        Column(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .clip(RoundedCornerShape(12.dp))
                                                 .background(Color(0xFF142748))
-                                                .border(1.dp, Color(0x3393B8E3), RoundedCornerShape(12.dp))
+                                                .border(
+                                                    width = 1.dp,
+                                                    color = if (n.moderationStatus == "FLAGGED") Color(0x88FF7B89) else Color(0x3393B8E3),
+                                                    shape = RoundedCornerShape(12.dp),
+                                                )
                                                 .padding(12.dp),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically,
+                                            verticalArrangement = Arrangement.spacedBy(6.dp),
                                         ) {
-                                            Column(
-                                                modifier = Modifier.weight(1f),
-                                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically,
                                             ) {
                                                 val authorLabel = if (n.isAnonymous) {
                                                     "익명"
                                                 } else {
                                                     n.authorDisplayName?.let(::formatHonorific) ?: "알 수 없음"
                                                 }
+                                                val arrow = if (n.isReply) "→" else "←"
                                                 Text(
-                                                    text = "${formatHonorific(n.recipientName)} ← $authorLabel",
+                                                    text = "${formatHonorific(n.recipientName)} $arrow $authorLabel",
                                                     color = Color(0xFFFFE58F),
                                                     fontSize = 13.sp,
                                                     fontWeight = FontWeight.Bold,
+                                                    modifier = Modifier.weight(1f),
                                                 )
-                                                Text(n.contentPreview, color = Color(0xFFEAF2FF), fontSize = 13.sp)
-                                                Text(n.id, color = Color(0xFF8FAFD4), fontSize = 11.sp)
-                                            }
-                                            TextButton(
-                                                onClick = {
-                                                    scope.launch {
-                                                        runCatching { ApiClient.deleteNoteAdmin(n.id) }
-                                                            .onSuccess {
-                                                                adminNotes = adminNotes.filterNot { it.id == n.id }
-                                                                showInfo("삭제했어요.")
-                                                                onDataChanged()
-                                                            }
-                                                            .onFailure { showErr(it.message ?: "삭제하지 못했어요.") }
+                                                Row(
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                ) {
+                                                    if (n.moderationStatus == "FLAGGED") {
+                                                        Text(
+                                                            text = "자동 차단",
+                                                            color = Color(0xFFFFB2BA),
+                                                            fontSize = 11.sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                            modifier = Modifier
+                                                                .clip(RoundedCornerShape(6.dp))
+                                                                .background(Color(0x55A94452))
+                                                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                                                        )
                                                     }
-                                                },
+                                                    if (n.isReply) {
+                                                        Text(
+                                                            text = "답장",
+                                                            color = Color(0xFFA7E3FF),
+                                                            fontSize = 11.sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                            modifier = Modifier
+                                                                .clip(RoundedCornerShape(6.dp))
+                                                                .background(Color(0x552E5B88))
+                                                                .border(1.dp, Color(0x668AB4DF), RoundedCornerShape(6.dp))
+                                                                .padding(horizontal = 7.dp, vertical = 2.dp),
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically,
                                             ) {
-                                                Text("삭제", color = Color(0xFFFFA8B0), fontSize = 13.sp)
+                                                Column(
+                                                    modifier = Modifier.weight(1f),
+                                                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                                                ) {
+                                                    Text(n.contentPreview, color = Color(0xFFEAF2FF), fontSize = 13.sp)
+                                                    if (n.moderationStatus == "FLAGGED" && !n.moderationReason.isNullOrBlank()) {
+                                                        Text(
+                                                            text = "사유: ${n.moderationReason}",
+                                                            color = Color(0xFFFFB2BA),
+                                                            fontSize = 11.sp,
+                                                        )
+                                                    }
+                                                    Text(n.id, color = Color(0xFF8FAFD4), fontSize = 11.sp)
+                                                }
+                                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                                    if (n.moderationStatus == "FLAGGED") {
+                                                        TextButton(
+                                                            onClick = {
+                                                                scope.launch {
+                                                                    runCatching { ApiClient.approveModeratedItemAdmin(n.isReply, n.id) }
+                                                                        .onSuccess {
+                                                                            adminNotes = adminNotes.map {
+                                                                                if (it.id == n.id && it.isReply == n.isReply) {
+                                                                                    it.copy(moderationStatus = "APPROVED", moderationReason = null)
+                                                                                } else {
+                                                                                    it
+                                                                                }
+                                                                            }
+                                                                            showInfo("차단을 해제했어요.")
+                                                                            onDataChanged()
+                                                                        }
+                                                                        .onFailure { showErr(it.message ?: "해제하지 못했어요.") }
+                                                                }
+                                                            },
+                                                        ) {
+                                                            Text("차단 해제", color = Color(0xFFA7F0C4), fontSize = 12.sp)
+                                                        }
+                                                    }
+                                                    TextButton(
+                                                        onClick = {
+                                                            scope.launch {
+                                                                val res = runCatching {
+                                                                    if (n.isReply) ApiClient.deleteReplyAdmin(n.id)
+                                                                    else ApiClient.deleteNoteAdmin(n.id)
+                                                                }
+                                                                res.onSuccess {
+                                                                    adminNotes = adminNotes.filterNot { it.id == n.id && it.isReply == n.isReply }
+                                                                    showInfo("삭제했어요.")
+                                                                    onDataChanged()
+                                                                }.onFailure { showErr(it.message ?: "삭제하지 못했어요.") }
+                                                            }
+                                                        },
+                                                    ) {
+                                                        Text("삭제", color = Color(0xFFFFA8B0), fontSize = 13.sp)
+                                                    }
+                                                }
                                             }
                                         }
                                     }
@@ -730,7 +854,9 @@ fun AdminModal(
 
                         AdminTab.SETTINGS -> {
                             Column(
-                                modifier = Modifier.fillMaxSize(),
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .verticalScroll(rememberScrollState()),
                                 verticalArrangement = Arrangement.spacedBy(14.dp),
                             ) {
                                 Column(
@@ -829,6 +955,141 @@ fun AdminModal(
                                             colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3E78B2)),
                                         ) {
                                             Text("적용")
+                                        }
+                                    }
+                                }
+
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(Color(0xFF142748))
+                                        .padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Text(
+                                        text = "자동 욕설/부적절 내용 검사 (Gemini API)",
+                                        color = Color(0xFFF5F9FF),
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 15.sp,
+                                    )
+                                    val ms = modSettings
+                                    val keyStatusText = when {
+                                        ms == null -> "API 키: 불러오는 중..."
+                                        ms.hasDbApiKey && ms.maskedApiKey != null -> "API 키: ${ms.maskedApiKey} (관리자 설정)"
+                                        ms.usingEnvFallback && ms.maskedApiKey != null -> "API 키: ${ms.maskedApiKey} (환경변수)"
+                                        else -> "API 키: 미설정"
+                                    }
+                                    Text(
+                                        text = keyStatusText,
+                                        color = if (ms?.hasApiKey == true) Color(0xFFA7F0C4) else Color(0xFFFFD088),
+                                        fontSize = 12.sp,
+                                    )
+                                    HtmlTextField(
+                                        value = geminiApiKeyInput,
+                                        onValueChange = { geminiApiKeyInput = it },
+                                        placeholder = "새 Gemini API 키 (비워 두면 유지)",
+                                        isPassword = true,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(42.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(Color(0xFF0E1D37))
+                                            .border(1.dp, Color(0x667CA5D6), RoundedCornerShape(10.dp)),
+                                    )
+                                    Row(
+                                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        listOf("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash").forEach { m ->
+                                            ChoicePill(
+                                                label = m,
+                                                selected = geminiModelInput.trim() == m,
+                                                onClick = { geminiModelInput = m },
+                                            )
+                                        }
+                                    }
+                                    HtmlTextField(
+                                        value = geminiModelInput,
+                                        onValueChange = { geminiModelInput = it },
+                                        placeholder = "모델 이름 (예: gemini-2.5-flash)",
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(42.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(Color(0xFF0E1D37))
+                                            .border(1.dp, Color(0x667CA5D6), RoundedCornerShape(10.dp)),
+                                    )
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        itemVerticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Button(
+                                            onClick = {
+                                                scope.launch {
+                                                    runCatching {
+                                                        ApiClient.updateModerationSettingsAdmin(
+                                                            apiKey = geminiApiKeyInput.ifBlank { null },
+                                                            clearApiKey = false,
+                                                            model = geminiModelInput,
+                                                        )
+                                                    }.onSuccess { updated ->
+                                                        modSettings = updated
+                                                        geminiApiKeyInput = ""
+                                                        geminiModelInput = updated.model
+                                                        showInfo("Gemini API 설정을 저장했어요.")
+                                                    }.onFailure {
+                                                        showErr(it.message ?: "저장하지 못했어요.")
+                                                    }
+                                                }
+                                            },
+                                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3E78B2)),
+                                        ) {
+                                            Text("저장")
+                                        }
+                                        if (ms?.hasDbApiKey == true) {
+                                            TextButton(
+                                                onClick = {
+                                                    scope.launch {
+                                                        runCatching {
+                                                            ApiClient.updateModerationSettingsAdmin(
+                                                                apiKey = null,
+                                                                clearApiKey = true,
+                                                                model = geminiModelInput,
+                                                            )
+                                                        }.onSuccess { updated ->
+                                                            modSettings = updated
+                                                            geminiApiKeyInput = ""
+                                                            geminiModelInput = updated.model
+                                                            showInfo("저장된 API 키를 삭제했어요.")
+                                                        }.onFailure {
+                                                            showErr(it.message ?: "삭제하지 못했어요.")
+                                                        }
+                                                    }
+                                                },
+                                            ) {
+                                                Text("키 삭제", color = Color(0xFFFFA8B0), fontSize = 13.sp)
+                                            }
+                                        }
+                                        Button(
+                                            onClick = {
+                                                scope.launch {
+                                                    runCatching { ApiClient.runModerationNowAdmin() }
+                                                        .onSuccess { res ->
+                                                            if (!res.geminiConfigured) {
+                                                                showErr("Gemini API 키가 설정되지 않았어요.")
+                                                            } else {
+                                                                showInfo("${res.checkedCount}건 검사 완료 (차단 ${res.flaggedCount}건)")
+                                                            }
+                                                            onDataChanged()
+                                                        }
+                                                        .onFailure { showErr(it.message ?: "검사하지 못했어요.") }
+                                                }
+                                            },
+                                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2D7D5B)),
+                                        ) {
+                                            Text("지금 검사")
                                         }
                                     }
                                 }

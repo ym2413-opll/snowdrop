@@ -134,6 +134,11 @@ object ApiClient {
         return json.decodeFromString(requestRaw("/api/notes/$encoded", "PUT", body))
     }
 
+    suspend fun deleteNote(noteId: String) {
+        val encoded = jsEncodeURIComponent(noteId)
+        requestRaw("/api/notes/$encoded", "DELETE")
+    }
+
     suspend fun upsertReply(noteId: String, req: UpsertReplyRequest): ReplyDto {
         val encoded = jsEncodeURIComponent(noteId)
         val body = json.encodeToString(req)
@@ -143,6 +148,19 @@ object ApiClient {
     suspend fun deleteReply(noteId: String) {
         val encoded = jsEncodeURIComponent(noteId)
         requestRaw("/api/notes/$encoded/reply", "DELETE")
+    }
+
+    suspend fun listReplyNotifications(): List<ReplyNotificationDto> {
+        return json.decodeFromString(requestRaw("/api/notifications/replies"))
+    }
+
+    suspend fun markReplyNotificationRead(id: String) {
+        val encoded = jsEncodeURIComponent(id)
+        requestRaw("/api/notifications/replies/$encoded/read", "POST")
+    }
+
+    suspend fun markAllReplyNotificationsRead() {
+        requestRaw("/api/notifications/replies/read-all", "POST")
     }
 
     // --- Admin ---
@@ -188,12 +206,14 @@ object ApiClient {
         userId: String,
         earlyUnlockNotes: Boolean,
         earlyUnlockReplies: Boolean,
+        notifyOnReply: Boolean = false,
     ): AdminUserSummaryDto {
         val encoded = jsEncodeURIComponent(userId)
         val body = json.encodeToString(
             UpdateUserEarlyUnlockRequest(
                 earlyUnlockNotes = earlyUnlockNotes,
                 earlyUnlockReplies = earlyUnlockReplies,
+                notifyOnReply = notifyOnReply,
             ),
         )
         return json.decodeFromString(requestRaw("/api/admin/users/$encoded/early-unlock", "PUT", body))
@@ -208,6 +228,21 @@ object ApiClient {
         requestRaw("/api/admin/notes/$encoded", "DELETE")
     }
 
+    suspend fun deleteReplyAdmin(replyId: String) {
+        val encoded = jsEncodeURIComponent(replyId)
+        requestRaw("/api/admin/replies/$encoded", "DELETE")
+    }
+
+    suspend fun runModerationNowAdmin(): ModerationRunResultDto {
+        return json.decodeFromString(requestRaw("/api/admin/moderation/run", "POST"))
+    }
+
+    suspend fun approveModeratedItemAdmin(isReply: Boolean, id: String) {
+        val type = if (isReply) "reply" else "note"
+        val encoded = jsEncodeURIComponent(id)
+        requestRaw("/api/admin/moderation/approve/$type/$encoded", "POST")
+    }
+
     suspend fun updateWritingLock(locked: Boolean): ServerStatusDto {
         val body = json.encodeToString(UpdateWritingLockRequest(locked))
         return json.decodeFromString(requestRaw("/api/admin/settings/writing-lock", "PUT", body))
@@ -216,5 +251,24 @@ object ApiClient {
     suspend fun updateTimezoneOffset(offsetMinutes: Int): ServerStatusDto {
         val body = json.encodeToString(UpdateTimezoneOffsetRequest(offsetMinutes))
         return json.decodeFromString(requestRaw("/api/admin/settings/timezone-offset", "PUT", body))
+    }
+
+    suspend fun getModerationSettingsAdmin(): AdminModerationSettingsDto {
+        return json.decodeFromString(requestRaw("/api/admin/settings/moderation"))
+    }
+
+    suspend fun updateModerationSettingsAdmin(
+        apiKey: String?,
+        clearApiKey: Boolean,
+        model: String,
+    ): AdminModerationSettingsDto {
+        val body = json.encodeToString(
+            UpdateModerationSettingsRequest(
+                apiKey = apiKey,
+                clearApiKey = clearApiKey,
+                model = model,
+            ),
+        )
+        return json.decodeFromString(requestRaw("/api/admin/settings/moderation", "PUT", body))
     }
 }

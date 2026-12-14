@@ -7,8 +7,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -157,19 +156,25 @@ fun PaperCard(
     note: NoteDto,
     canEdit: Boolean,
     onEditClick: () -> Unit,
+    onDeleteClick: (() -> Unit)? = null,
     isReplyUnlocked: Boolean = false,
     canReply: Boolean = false,
     onReplyClick: (() -> Unit)? = null,
+    onDeleteReplyClick: (() -> Unit)? = null,
     canSaveNoteImage: Boolean = false,
     onSaveNoteImage: (() -> Unit)? = null,
     canSaveReplyImage: Boolean = false,
     onSaveReplyImage: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
+    var confirmDeleteNote by remember(note.id) { mutableStateOf(false) }
+    var confirmDeleteReply by remember(note.reply?.id) { mutableStateOf(false) }
     val handwritingFamily = FontLoader.rememberHandwritingFontFamilyOrNull(note.font)
     val uiFamily = FontLoader.uiFontFamily
     val textColor = Color(note.paperDesign.textHex)
     val accentColor = Color(note.paperDesign.accentHex)
+    val isLightNotePaper = note.paperDesign == PaperDesign.WARM_CREAM || note.paperDesign == PaperDesign.FROST_BLUE
+    val noteDeleteColor = if (isLightNotePaper) Color(0xFFB33945) else Color(0xFFFFA8B0)
 
     val recipientHeaderText = "${formatHonorific(note.recipientName)}에게"
     val fromLabel = when {
@@ -234,6 +239,46 @@ fun PaperCard(
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.Bold,
                                 )
+                            }
+                            if (onDeleteClick != null) {
+                                if (confirmDeleteNote) {
+                                    TextButton(
+                                        onClick = {
+                                            confirmDeleteNote = false
+                                            onDeleteClick()
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                    ) {
+                                        Text(
+                                            text = "삭제 확인",
+                                            color = noteDeleteColor,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                    }
+                                    TextButton(
+                                        onClick = { confirmDeleteNote = false },
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                    ) {
+                                        Text(
+                                            text = "취소",
+                                            color = accentColor,
+                                            fontSize = 12.sp,
+                                        )
+                                    }
+                                } else {
+                                    TextButton(
+                                        onClick = { confirmDeleteNote = true },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                    ) {
+                                        Text(
+                                            text = "삭제",
+                                            color = noteDeleteColor,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -315,6 +360,8 @@ fun PaperCard(
                 val replyFontFamily = FontLoader.rememberHandwritingFontFamilyOrNull(reply.font)
                 val replyTextColor = Color(reply.paperDesign.textHex)
                 val replyAccentColor = Color(reply.paperDesign.accentHex)
+                val isLightReplyPaper = reply.paperDesign == PaperDesign.WARM_CREAM || reply.paperDesign == PaperDesign.FROST_BLUE
+                val replyDeleteColor = if (isLightReplyPaper) Color(0xFFB33945) else Color(0xFFFFA8B0)
                 val replyHeaderText = "${formatHonorific(reply.authorDisplayName)}의 답장"
                 val hasJpInReply = FontLoader.containsJapaneseOrCjk(replyHeaderText) ||
                     FontLoader.containsJapaneseOrCjk(reply.content)
@@ -355,6 +402,46 @@ fun PaperCard(
                                 }
                             }
                             if (!isReplyUnlocked && reply.isMine) {
+                                if (canReply && onDeleteReplyClick != null) {
+                                    if (confirmDeleteReply) {
+                                        TextButton(
+                                            onClick = {
+                                                confirmDeleteReply = false
+                                                onDeleteReplyClick()
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                        ) {
+                                            Text(
+                                                text = "삭제 확인",
+                                                color = replyDeleteColor,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold,
+                                            )
+                                        }
+                                        TextButton(
+                                            onClick = { confirmDeleteReply = false },
+                                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                        ) {
+                                            Text(
+                                                text = "취소",
+                                                color = replyAccentColor,
+                                                fontSize = 11.sp,
+                                            )
+                                        }
+                                    } else {
+                                        TextButton(
+                                            onClick = { confirmDeleteReply = true },
+                                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                        ) {
+                                            Text(
+                                                text = "삭제",
+                                                color = replyDeleteColor,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold,
+                                            )
+                                        }
+                                    }
+                                }
                                 Text(
                                     text = "1월 1일 공개",
                                     color = replyAccentColor,

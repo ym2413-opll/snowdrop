@@ -109,6 +109,11 @@ class Database(private val jdbcUrl: String) {
                         singleton_key INTEGER NOT NULL UNIQUE CHECK (singleton_key = 1),
                         offset_minutes INTEGER NOT NULL,
                         is_writing_locked INTEGER NOT NULL,
+                        last_moderation_slot TEXT,
+                        pre_note_unlock_moderated INTEGER NOT NULL DEFAULT 0,
+                        pre_reply_unlock_moderated INTEGER NOT NULL DEFAULT 0,
+                        gemini_api_key TEXT,
+                        gemini_model TEXT,
                         updated_at INTEGER NOT NULL
                     )
                     """.trimIndent(),
@@ -125,6 +130,7 @@ class Database(private val jdbcUrl: String) {
                         must_change_password INTEGER NOT NULL DEFAULT 0,
                         early_unlock_notes INTEGER NOT NULL DEFAULT 0,
                         early_unlock_replies INTEGER NOT NULL DEFAULT 0,
+                        notify_on_reply INTEGER NOT NULL DEFAULT 0,
                         created_at INTEGER NOT NULL
                     )
                     """.trimIndent(),
@@ -159,6 +165,9 @@ class Database(private val jdbcUrl: String) {
                         is_anonymous INTEGER NOT NULL,
                         paper_design TEXT NOT NULL,
                         font TEXT NOT NULL,
+                        moderation_status TEXT NOT NULL DEFAULT 'PENDING',
+                        moderation_reason TEXT,
+                        moderated_at INTEGER,
                         created_at INTEGER NOT NULL,
                         updated_at INTEGER NOT NULL
                     )
@@ -173,31 +182,43 @@ class Database(private val jdbcUrl: String) {
                         content TEXT NOT NULL,
                         paper_design TEXT NOT NULL,
                         font TEXT NOT NULL,
+                        moderation_status TEXT NOT NULL DEFAULT 'PENDING',
+                        moderation_reason TEXT,
+                        moderated_at INTEGER,
                         created_at INTEGER NOT NULL,
                         updated_at INTEGER NOT NULL
                     )
                     """.trimIndent(),
                 )
+                st.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS reply_notifications (
+                        id TEXT PRIMARY KEY,
+                        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                        note_id TEXT NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+                        reply_id TEXT NOT NULL UNIQUE REFERENCES replies(id) ON DELETE CASCADE,
+                        sender_display_name TEXT NOT NULL,
+                        created_at INTEGER NOT NULL,
+                        read_at INTEGER
+                    )
+                    """.trimIndent(),
+                )
             }
 
-            val userColumns = HashSet<String>()
-            conn.prepareStatement("PRAGMA table_info(users)").use { ps ->
-                ps.executeQuery().use { rs ->
-                    while (rs.next()) {
-                        userColumns.add(rs.getString("name"))
-                    }
-                }
-            }
-            if ("early_unlock_notes" !in userColumns) {
-                conn.createStatement().use {
-                    it.execute("ALTER TABLE users ADD COLUMN early_unlock_notes INTEGER NOT NULL DEFAULT 0")
-                }
-            }
-            if ("early_unlock_replies" !in userColumns) {
-                conn.createStatement().use {
-                    it.execute("ALTER TABLE users ADD COLUMN early_unlock_replies INTEGER NOT NULL DEFAULT 0")
-                }
-            }
+            ensureColumn(conn, "users", "early_unlock_notes", "INTEGER NOT NULL DEFAULT 0")
+            ensureColumn(conn, "users", "early_unlock_replies", "INTEGER NOT NULL DEFAULT 0")
+            ensureColumn(conn, "users", "notify_on_reply", "INTEGER NOT NULL DEFAULT 0")
+            ensureColumn(conn, "notes", "moderation_status", "TEXT NOT NULL DEFAULT 'PENDING'")
+            ensureColumn(conn, "notes", "moderation_reason", "TEXT")
+            ensureColumn(conn, "notes", "moderated_at", "INTEGER")
+            ensureColumn(conn, "replies", "moderation_status", "TEXT NOT NULL DEFAULT 'PENDING'")
+            ensureColumn(conn, "replies", "moderation_reason", "TEXT")
+            ensureColumn(conn, "replies", "moderated_at", "INTEGER")
+            ensureColumn(conn, "server_settings", "last_moderation_slot", "TEXT")
+            ensureColumn(conn, "server_settings", "pre_note_unlock_moderated", "INTEGER NOT NULL DEFAULT 0")
+            ensureColumn(conn, "server_settings", "pre_reply_unlock_moderated", "INTEGER NOT NULL DEFAULT 0")
+            ensureColumn(conn, "server_settings", "gemini_api_key", "TEXT")
+            ensureColumn(conn, "server_settings", "gemini_model", "TEXT")
 
             val hasSettings = conn.prepareStatement("SELECT 1 FROM server_settings WHERE singleton_key = 1").use { ps ->
                 ps.executeQuery().use { rs -> rs.next() }
@@ -214,6 +235,22 @@ class Database(private val jdbcUrl: String) {
                     ps.setLong(2, System.currentTimeMillis())
                     ps.executeUpdate()
                 }
+            }
+        }
+    }
+
+    private fun ensureColumn(conn: Connection, table: String, column: String, definition: String) {
+        val columns = HashSet<String>()
+        conn.prepareStatement("PRAGMA table_info($table)").use { ps ->
+            ps.executeQuery().use { rs ->
+                while (rs.next()) {
+                    columns.add(rs.getString("name"))
+                }
+            }
+        }
+        if (column !in columns) {
+            conn.createStatement().use {
+                it.execute("ALTER TABLE $table ADD COLUMN $column $definition")
             }
         }
     }

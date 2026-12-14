@@ -138,6 +138,16 @@ data class UserInfoDto(
     val bgmVideoId: String,
     val earlyUnlockNotes: Boolean = false,
     val earlyUnlockReplies: Boolean = false,
+    val notifyOnReply: Boolean = false,
+)
+
+@Serializable
+data class ReplyNotificationDto(
+    val id: String,
+    val noteId: String,
+    val replyId: String,
+    val senderDisplayName: String,
+    val createdAtMillis: Long,
 )
 
 @Serializable
@@ -225,6 +235,33 @@ data class AdminNoteDto(
     val paperDesign: PaperDesign,
     val font: HandwritingFont,
     val updatedAtMillis: Long,
+    val isReply: Boolean = false,
+    val parentNoteId: String? = null,
+    val moderationStatus: String = "PENDING",
+    val moderationReason: String? = null,
+)
+
+@Serializable
+data class ModerationRunResultDto(
+    val checkedCount: Int,
+    val flaggedCount: Int,
+    val geminiConfigured: Boolean,
+)
+
+@Serializable
+data class AdminModerationSettingsDto(
+    val hasApiKey: Boolean,
+    val hasDbApiKey: Boolean,
+    val maskedApiKey: String?,
+    val usingEnvFallback: Boolean,
+    val model: String,
+)
+
+@Serializable
+data class UpdateModerationSettingsRequest(
+    val apiKey: String? = null,
+    val clearApiKey: Boolean = false,
+    val model: String,
 )
 
 @Serializable
@@ -270,12 +307,14 @@ data class AdminUserSummaryDto(
     val createdAtMillis: Long,
     val earlyUnlockNotes: Boolean = false,
     val earlyUnlockReplies: Boolean = false,
+    val notifyOnReply: Boolean = false,
 )
 
 @Serializable
 data class UpdateUserEarlyUnlockRequest(
     val earlyUnlockNotes: Boolean,
     val earlyUnlockReplies: Boolean,
+    val notifyOnReply: Boolean = false,
 )
 
 @Serializable
